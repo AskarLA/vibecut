@@ -1,0 +1,225 @@
+package com.vibecut.app.export
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SpeedProvider
+import com.vibecut.app.model.Music
+import com.vibecut.app.model.TextLayer
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextOverlay
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import com.vibecut.app.model.Clip
+import java.io.File
+
+/** Склеивает клипы в один MP4 1080×1920 (H.264 + AAC) и сохраняет его в галерею. */
+@OptIn(UnstableApi::class)
+class Exporter(private val context: Context) {
+
+    sealed interface State {
+        data class Running(val percent: Int) : State
+        data class Done(val savedTo: String) : State
+        data class Failed(val message: String) : State
+    }
+
+    private companion object {
+        const val SPEED_STEPS = 48
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var transformer: Transformer? = null
+
+    /** Вызывать с главного потока. onState тоже приходит на главный поток. */
+    fun start(
+        clips: List<Clip>,
+        music: Music?,
+        clipVolume: Float,
+        watermark: Boolean,
+        texts: List<TextLayer> = emptyList(),
+        beatsMs: List<Long> = emptyList(),
+        onState: (State) -> Unit,
+    ) {
+        val out = File(context.cacheDir, "vibecut_export_${System.currentTimeMillis()}.mp4")
+
+        val starts = clips.runningFold(0L) { acc, c -> acc + c.lengthMs }
+        val items = clips.mapIndexed { i, c ->
+            val videoEffects = buildList {
+                // Вертикальный кадр 9:16; клипы другой формы вписываются с полями.
+                add(Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT))
+                // Ключевые кадры и тряска двигают уже готовый кадр 9:16 — как в превью.
+                // Media3 передаёт время от начала всего ролика (проверено MotionExportTest),
+                // поэтому вычитаем начало клипа, чтобы получить время внутри клипа.
+                if (c.hasMotion) add(transformEffect { us -> c.transformAt((us / 1000 - starts[i]).coerceAtLeast(0L), starts[i], beatsMs) })
+                // Водяной знак — после движения, чтобы он не трясся вместе с кадром.
+                if (watermark) add(OverlayEffect(listOf(watermarkOverlay())))
+            }
+            EditedMediaItem.Builder(c.toMediaItem())
+                .setEffects(Effects(volumeProcessors(clipVolume), videoEffects))
+                .apply { c.speed?.let { setSpeed(speedProvider(c)) } }
+                .build()
+        }
+        val sequences = mutableListOf(
+            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                .addItems(items)
+                .build()
+        )
+        // Музыка — отдельная звуковая дорожка, Transformer смешивает её со звуком клипов.
+        val projectMs = clips.sumOf { it.lengthMs }
+        if (music != null && music.lengthIn(projectMs) > Clip.MIN_MS) {
+            val m = EditedMediaItem.Builder(music.toMediaItem(projectMs))
+                .setRemoveVideo(true)
+                .setEffects(Effects(volumeProcessors(music.volume), emptyList()))
+                .build()
+            sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addItem(m).build()
+        }
+        // Текст — эффект всего ролика: его время идёт по проекту, а не по клипу.
+        val composition = Composition.Builder(sequences)
+            .apply { textOverlayEffect(texts)?.let { setEffects(Effects(emptyList(), listOf(it))) } }
+            .build()
+
+        val t = Transformer.Builder(context)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    main.removeCallbacksAndMessages(null)
+                    transformer = null
+                    try {
+                        onState(State.Done(saveToGallery(out)))
+                    } catch (e: Exception) {
+                        onState(State.Failed("Видео собрано, но не сохранилось в галерею: ${e.message}"))
+                    } finally {
+                        out.delete()
+                    }
+                }
+
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    main.removeCallbacksAndMessages(null)
+                    transformer = null
+                    out.delete()
+                    onState(State.Failed(exportException.message ?: "Не удалось собрать видео"))
+                }
+            })
+            .build()
+        transformer = t
+        t.start(composition, out.absolutePath)
+
+        // Прогресс Transformer отдаёт только по запросу — спрашиваем 5 раз в секунду.
+        val holder = ProgressHolder()
+        val tick = object : Runnable {
+            override fun run() {
+                val tr = transformer ?: return
+                if (tr.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    onState(State.Running(holder.progress))
+                }
+                main.postDelayed(this, 200)
+            }
+        }
+        onState(State.Running(0))
+        main.post(tick)
+    }
+
+    fun cancel() {
+        main.removeCallbacksAndMessages(null)
+        transformer?.cancel()
+        transformer = null
+    }
+
+    /**
+     * Кривая скорости для Transformer: ступеньки по [SPEED_STEPS] участков исходника.
+     * Время, которое передаёт Transformer, считается от начала обрезанного куска (проверено экспортом).
+     */
+    private fun speedProvider(c: Clip): SpeedProvider {
+        val lenUs = c.sourceLengthMs * 1000
+        val segUs = (lenUs / SPEED_STEPS).coerceAtLeast(1)
+        return object : SpeedProvider {
+            override fun getSpeed(timeUs: Long): Float {
+                val k = (timeUs / segUs).coerceIn(0, SPEED_STEPS - 1L)
+                return c.speed!!.speedAt((k + 0.5f) / SPEED_STEPS)
+            }
+
+            override fun getNextSpeedChangeTimeUs(timeUs: Long): Long {
+                val next = (timeUs / segUs + 1) * segUs
+                return if (next >= lenUs) C.TIME_UNSET else next
+            }
+        }
+    }
+
+    /** Громкость через матрицу смешивания каналов: моно и стерео. */
+    private fun volumeProcessors(volume: Float): List<AudioProcessor> {
+        if (volume == 1f) return emptyList()
+        val p = ChannelMixingAudioProcessor()
+        p.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 1).scaleBy(volume))
+        p.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(volume))
+        return listOf(p)
+    }
+
+    private fun watermarkOverlay(): TextOverlay {
+        val text = SpannableString("VibeCut").apply {
+            val flags = Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            setSpan(ForegroundColorSpan(Color.WHITE), 0, length, flags)
+            setSpan(AbsoluteSizeSpan(56), 0, length, flags)
+            setSpan(StyleSpan(android.graphics.Typeface.BOLD), 0, length, flags)
+        }
+        // Правый нижний угол кадра, полупрозрачно.
+        val settings = StaticOverlaySettings.Builder()
+            .setBackgroundFrameAnchor(0.88f, -0.9f)
+            .setOverlayFrameAnchor(1f, -1f)
+            .setAlphaScale(0.7f)
+            .build()
+        return TextOverlay.createStaticTextOverlay(text, settings)
+    }
+
+    /** Кладёт файл в «Фильмы/VibeCut». Возвращает понятное пользователю место. */
+    private fun saveToGallery(file: File): String {
+        val name = "VibeCut_${System.currentTimeMillis()}.mp4"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VibeCut")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri: Uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("галерея недоступна")
+            resolver.openOutputStream(uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return "Галерея → Фильмы/VibeCut"
+        }
+        // Android 8–9: без разрешения на память пишем в папку приложения.
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+        val dst = File(dir, name)
+        file.copyTo(dst, overwrite = true)
+        return dst.absolutePath
+    }
+}

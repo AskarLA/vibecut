@@ -1,0 +1,6 @@
+* text=auto
+# Скрипт сборки для Linux/macOS и CI — только с LF, иначе не запустится.
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.png binary

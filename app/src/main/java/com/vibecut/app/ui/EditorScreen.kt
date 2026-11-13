@@ -1,0 +1,1110 @@
+package com.vibecut.app.ui
+
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.Diamond
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.vibecut.app.audio.BeatAnalyzer
+import com.vibecut.app.export.Exporter
+import com.vibecut.app.model.Clip
+import com.vibecut.app.model.Music
+import com.vibecut.app.model.SpeedCurve
+import com.vibecut.app.model.Keyframes
+import com.vibecut.app.model.TextLayer
+import com.vibecut.app.model.TextLayers
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Vibration
+import com.vibecut.app.model.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+private fun fmt(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "%02d:%02d".format(s / 60, s % 60)
+}
+
+private fun fmtPrecise(ms: Long): String = "%.1f с".format(ms / 1000f)
+
+/** Масштаб таймлайна: 24 dp на секунду. */
+private val DP_PER_MS: Dp = 0.024.dp
+
+/** Особое значение [selected]: выбрана музыка, а не клип. */
+private const val SEL_MUSIC = -2
+
+/** Если разрез попал ближе этого к биту — прилипает к биту. */
+private const val SNAP_MS = 150L
+
+@OptIn(UnstableApi::class)
+@Composable
+fun EditorScreen(
+    uris: List<Uri>,
+    onBack: () -> Unit,
+    isPro: Boolean = false,
+    adReady: Boolean = false,
+    onOpenPro: () -> Unit = {},
+    /** Показать рекламу за награду; в колбэк приходит, досмотрел ли человек. */
+    onShowAd: (onFinished: (Boolean) -> Unit) -> Unit = { it(false) },
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // ---- Состояние проекта ----
+    var clips by remember { mutableStateOf<List<Clip>?>(null) }
+    var music by remember { mutableStateOf<Music?>(null) }
+    var clipVolume by remember { mutableFloatStateOf(1f) }
+    val undoStack = remember { mutableStateListOf<List<Clip>>() }
+    val redoStack = remember { mutableStateListOf<List<Clip>>() }
+    var selected by remember { mutableIntStateOf(-1) }
+    var trimming by remember { mutableStateOf(false) }
+    // Дорожка до открытия панели скорости: правки видны сразу, а в историю идут одним шагом.
+    var speedBefore by remember { mutableStateOf<List<Clip>?>(null) }
+    // То же для панелей ключевых кадров и тряски: какая открыта и дорожка до открытия.
+    var animPanel by remember { mutableStateOf<String?>(null) }
+    var animBefore by remember { mutableStateOf<List<Clip>?>(null) }
+    // Текстовые слои проекта и выбранный слой.
+    var texts by remember { mutableStateOf(listOf<TextLayer>()) }
+    var selectedText by remember { mutableStateOf<Long?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var exportState by remember { mutableStateOf<Exporter.State?>(null) }
+    var analyzing by remember { mutableStateOf<Float?>(null) }
+    var askWatermark by remember { mutableStateOf(false) }
+    var exportWatermark by remember { mutableStateOf(true) }
+
+    fun commit(next: List<Clip>) {
+        clips?.let { undoStack.add(it) }
+        if (undoStack.size > 50) undoStack.removeAt(0)
+        redoStack.clear()
+        clips = next
+    }
+
+    LaunchedEffect(uris) {
+        val loaded = withContext(Dispatchers.IO) { uris.mapNotNull { Clip.load(context, it) } }
+        if (loaded.size < uris.size) toast = "Часть файлов не открылась и пропущена"
+        clips = loaded
+    }
+
+    // ---- Плееры: видео главный, музыка подстраивается под него ----
+    val player = remember { ExoPlayer.Builder(context).build() }
+    val musicPlayer = remember { ExoPlayer.Builder(context).build() }
+    val exporter = remember { Exporter(context) }
+    DisposableEffect(Unit) {
+        onDispose {
+            exporter.cancel()
+            player.release()
+            musicPlayer.release()
+        }
+    }
+    var playing by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    DisposableEffect(player) {
+        val l = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+
+    val list = clips.orEmpty()
+    val starts = Track.starts(list)
+    val totalRaw = Track.total(list)
+    val total = totalRaw.coerceAtLeast(1L)
+    val beats = music?.beatsInProject(totalRaw).orEmpty()
+    val currentStarts by rememberUpdatedState(starts)
+    val currentClips by rememberUpdatedState(list)
+    val currentMusic by rememberUpdatedState(music)
+    val currentTotal by rememberUpdatedState(totalRaw)
+    val currentClipVolume by rememberUpdatedState(clipVolume)
+
+    fun seekGlobal(ms: Long) {
+        if (list.isEmpty()) return
+        val i = Track.indexAt(list, ms)
+        player.seekTo(i, list[i].srcOffsetAt(ms - starts[i]).coerceIn(0L, list[i].sourceLengthMs - 1))
+    }
+
+    LaunchedEffect(clips?.map { Triple(it.uri, it.startMs, it.endMs) }) {
+        val c = clips ?: return@LaunchedEffect
+        if (c.isEmpty()) {
+            player.clearMediaItems()
+            return@LaunchedEffect
+        }
+        val keep = position.coerceAtMost(Track.total(c) - 1)
+        val i = Track.indexAt(c, keep)
+        player.setMediaItems(c.map { it.toMediaItem() }, i, c[i].srcOffsetAt(keep - Track.starts(c)[i]))
+        player.prepare()
+        if (selected > c.lastIndex) selected = -1
+    }
+
+    LaunchedEffect(music?.uri) {
+        val m = music
+        if (m == null) musicPlayer.clearMediaItems()
+        else {
+            musicPlayer.setMediaItem(MediaItem.fromUri(m.uri))
+            musicPlayer.prepare()
+        }
+    }
+
+    // Общий цикл: позиция проекта + синхронизация музыки с видео.
+    LaunchedEffect(player) {
+        while (true) {
+            if (player.mediaItemCount > 0) {
+                val idx = player.currentMediaItemIndex
+                val clip = currentClips.getOrNull(idx)
+                val src = player.currentPosition
+                position = currentStarts.getOrElse(idx) { 0L } + (clip?.outOffsetAt(src) ?: src)
+                // Кривая скорости в превью: подстраиваем скорость плеера на ходу.
+                val sp = clip?.speedAtSrc(src) ?: 1f
+                if (abs(player.playbackParameters.speed - sp) > 0.03f) player.setPlaybackSpeed(sp)
+            }
+            player.volume = currentClipVolume
+            val m = currentMusic
+            if (m != null && musicPlayer.mediaItemCount > 0) {
+                musicPlayer.volume = m.volume
+                val inRange = position < m.lengthIn(currentTotal)
+                val target = m.startMs + position
+                val drift = abs(musicPlayer.currentPosition - target)
+                if (player.isPlaying && inRange) {
+                    if (!musicPlayer.isPlaying) {
+                        musicPlayer.seekTo(target)
+                        musicPlayer.play()
+                    } else if (drift > 150) musicPlayer.seekTo(target)
+                } else {
+                    if (musicPlayer.isPlaying) musicPlayer.pause()
+                    if (drift > 150) musicPlayer.seekTo(target)
+                }
+            }
+            delay(33)
+        }
+    }
+
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(2200)
+            toast = null
+        }
+    }
+
+    // ---- Музыка: выбор файла и анализ ----
+    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        player.pause()
+        analyzing = 0f
+        scope.launch {
+            try {
+                val name = withContext(Dispatchers.IO) {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                } ?: "Музыка"
+                val r = withContext(Dispatchers.Default) {
+                    BeatAnalyzer.analyze(context, uri) { p -> scope.launch(Dispatchers.Main) { analyzing = p } }
+                }
+                music = Music(uri, name.substringBeforeLast('.'), r.durationMs, r.bpm, r.beatsMs, r.envelope)
+                selected = SEL_MUSIC
+                toast = "Найдено битов: ${r.beatsMs.size} · ${r.bpm.toInt()} BPM"
+            } catch (e: Exception) {
+                toast = "Не удалось разобрать трек: ${e.message}"
+            } finally {
+                analyzing = null
+            }
+        }
+    }
+
+    // ---- Действия ----
+    fun replaceClip(i: Int, c: Clip) {
+        clips = list.toMutableList().also { it[i] = c }
+    }
+
+    /** Ставит или убирает ключевой кадр под плейхедом на клипе под плейхедом. */
+    fun toggleKeyframe(withHistory: Boolean) {
+        if (list.isEmpty()) return
+        val i = Track.indexAt(list, position)
+        val c = list[i]
+        val off = (position - starts[i]).coerceIn(0L, c.lengthMs)
+        val near = Keyframes.indexNear(c.keyframes, off)
+        val next = if (near >= 0) Keyframes.removeNear(c.keyframes, off)
+        else Keyframes.upsert(c.keyframes, off, Keyframes.at(c.keyframes, off))
+        val updated = list.toMutableList().also { it[i] = c.copy(keyframes = next) }
+        if (withHistory) commit(updated) else clips = updated
+        toast = if (near >= 0) "Ключевой кадр убран" else "◆ Ключевой кадр · ${fmtPrecise(position)}"
+    }
+
+    fun split() {
+        // Прилипание к ближайшему биту.
+        val near = beats.minByOrNull { abs(it - position) }
+        val at = if (near != null && abs(near - position) <= SNAP_MS) near else position
+        val next = Track.split(list, at)
+        if (next == null) toast = "Поставьте плейхед внутрь клипа, не у самого края"
+        else {
+            commit(next)
+            selected = Track.indexAt(next, at)
+            toast = if (at != position) "Разрез прилип к биту · ${fmtPrecise(at)}" else "Клип разрезан на ${fmt(at)}"
+        }
+    }
+
+    fun runExport(watermark: Boolean) {
+        exportWatermark = watermark
+        exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats) { exportState = it }
+    }
+
+    /** У PRO экспорт сразу без знака; у бесплатных сначала выбор: PRO, реклама или со знаком. */
+    fun startExport() {
+        if (list.isEmpty()) return
+        player.pause()
+        if (isPro) runExport(watermark = false) else askWatermark = true
+    }
+
+    Box(Modifier.fillMaxSize().background(VC.Bg)) {
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            // Верхняя панель
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Fg) }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Новый проект", color = VC.Fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        "1080p · 9:16 · ${list.size} клип." + (music?.let { " · ${it.bpm.toInt()} BPM" } ?: ""),
+                        color = VC.Mute, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace
+                    )
+                }
+                Box(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(if (list.isEmpty()) VC.Line else VC.Lime)
+                        .clickable(enabled = list.isNotEmpty() && exportState !is Exporter.State.Running) { startExport() }
+                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                ) { Text("Экспорт", color = VC.Ink, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+            }
+
+            // Превью
+            Box(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (clips == null) {
+                    CircularProgressIndicator(color = VC.Lime)
+                } else if (list.isEmpty()) {
+                    Text("На дорожке нет клипов", color = VC.Mute)
+                } else {
+                    val ci = Track.indexAt(list, position)
+                    val motion = list[ci].transformAt((position - starts[ci]).coerceAtLeast(0L), starts[ci], beats)
+                    // Рамка 9:16 как у готового видео: всё, что вылезает за неё, обрезается так же, как в экспорте.
+                    Box(
+                        Modifier.aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
+                            .clip(RoundedCornerShape(8.dp)).background(Color.Black)
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    useController = false
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                    this.player = player
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize().previewTransform(motion)
+                        )
+                        TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize())
+                    }
+                }
+            }
+
+            // Управление: Play строго по центру
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            undoStack.removeLastOrNull()?.let { prev -> clips?.let { redoStack.add(it) }; clips = prev; toast = "Отменено" }
+                        },
+                        enabled = undoStack.isNotEmpty(),
+                        modifier = Modifier.size(40.dp)
+                    ) { Icon(Icons.AutoMirrored.Rounded.Undo, "Отменить", tint = if (undoStack.isNotEmpty()) VC.Fg else VC.Line) }
+                    IconButton(
+                        onClick = {
+                            redoStack.removeLastOrNull()?.let { nxt -> clips?.let { undoStack.add(it) }; clips = nxt; toast = "Повторено" }
+                        },
+                        enabled = redoStack.isNotEmpty(),
+                        modifier = Modifier.size(40.dp)
+                    ) { Icon(Icons.AutoMirrored.Rounded.Redo, "Повторить", tint = if (redoStack.isNotEmpty()) VC.Fg else VC.Line) }
+                    Spacer(Modifier.weight(1f))
+                    Text(fmt(position), color = VC.Fg, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+                Box(
+                    Modifier.padding(horizontal = 12.dp).size(52.dp).clip(CircleShape).background(VC.Lime)
+                        .clickable(enabled = list.isNotEmpty()) {
+                            if (player.isPlaying) player.pause()
+                            else {
+                                if (position >= total - 50) seekGlobal(0)
+                                player.play()
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (playing) "Пауза" else "Воспроизвести", tint = VC.Ink, modifier = Modifier.size(28.dp)
+                    )
+                }
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(fmt(total), color = VC.Mute, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.weight(1f))
+                    val kfHere = list.isNotEmpty() && Track.indexAt(list, position).let { i ->
+                        Keyframes.indexNear(list[i].keyframes, position - starts[i]) >= 0
+                    }
+                    IconButton(onClick = { toggleKeyframe(withHistory = animBefore == null) }, Modifier.size(40.dp)) {
+                        Icon(
+                            if (kfHere) Icons.Rounded.Diamond else Icons.Outlined.Diamond,
+                            if (kfHere) "Убрать ключевой кадр" else "Поставить ключевой кадр",
+                            tint = if (kfHere) VC.Lime else VC.Fg
+                        )
+                    }
+                    IconButton(onClick = { toast = "Полный экран — скоро" }, Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.Fullscreen, "Полный экран", tint = VC.Fg)
+                    }
+                }
+            }
+
+            // Таймлайн
+            Column(Modifier.fillMaxWidth().background(VC.Panel).padding(vertical = 6.dp)) {
+                Slider(
+                    value = (position.toFloat() / total).coerceIn(0f, 1f),
+                    onValueChange = { seekGlobal((it * total).toLong()) },
+                    enabled = list.isNotEmpty(),
+                    colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                Timeline(
+                    clips = list,
+                    starts = starts,
+                    music = music,
+                    beats = beats,
+                    position = position,
+                    playing = playing,
+                    selected = selected,
+                    onClipTap = { i ->
+                        if (speedBefore != null || animBefore != null) return@Timeline
+                        selectedText = null
+                        trimming = false
+                        selected = if (selected == i) -1 else i
+                        if (selected == i) seekGlobal(starts[i])
+                    },
+                    onMusicTap = {
+                        if (music == null) pickAudio.launch("audio/*")
+                        else selected = if (selected == SEL_MUSIC) -1 else SEL_MUSIC
+                    },
+                    texts = texts,
+                    selectedText = selectedText,
+                    onTextTap = { id ->
+                        selected = -1
+                        selectedText = if (selectedText == id) null else id
+                    }
+                )
+            }
+
+            // Нижняя панель
+            val sel = list.getOrNull(selected)
+            val m = music
+            val selText = texts.firstOrNull { it.id == selectedText }
+            when {
+                selText != null -> TextPanel(
+                    layer = selText,
+                    projectMs = totalRaw,
+                    onChange = { l -> texts = texts.map { if (it.id == l.id) TextLayers.clamp(l, totalRaw) else it } },
+                    onDelete = { texts = texts.filterNot { it.id == selText.id }; selectedText = null; toast = "Текст удалён" },
+                    onDone = { selectedText = null }
+                )
+                sel != null && animPanel == "keys" -> {
+                    val off = (position - starts[selected]).coerceIn(0L, sel.lengthMs)
+                    KeyframePanel(
+                        transform = Keyframes.at(sel.keyframes, off),
+                        hasKeyframeHere = Keyframes.indexNear(sel.keyframes, off) >= 0,
+                        keyframeCount = sel.keyframes.size,
+                        // Как в Alight Motion: правка значения сразу пишет кадр под плейхедом.
+                        onChange = { t -> replaceClip(selected, sel.copy(keyframes = Keyframes.upsert(sel.keyframes, off, t))) },
+                        onToggleKeyframe = { toggleKeyframe(withHistory = false) },
+                        onReset = { replaceClip(selected, sel.copy(keyframes = emptyList())) },
+                        onDone = {
+                            animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                            animBefore = null; animPanel = null
+                        }
+                    )
+                }
+                sel != null && animPanel == "shake" -> ShakePanel(
+                    shake = sel.shake,
+                    hasBeats = beats.isNotEmpty(),
+                    onChange = { sh -> replaceClip(selected, sel.copy(shake = sh)) },
+                    onDone = {
+                        animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                        animBefore = null; animPanel = null
+                        toast = sel.shake?.let { "Тряска: ${it.name}" } ?: "Без тряски"
+                    }
+                )
+                sel != null && speedBefore != null -> SpeedPanel(
+                    clip = sel,
+                    beatsInClip = beats.filter { it >= starts[selected] && it < starts[selected + 1] }
+                        .map { sel.srcOffsetAt(it - starts[selected]) },
+                    onChange = { curve ->
+                        clips = list.toMutableList().also { it[selected] = sel.copy(speed = curve) }
+                    },
+                    onDone = {
+                        speedBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                        speedBefore = null
+                        toast = sel.speed?.let { "Скорость: ${it.name}" } ?: "Обычная скорость"
+                    },
+                    onCancel = {
+                        speedBefore?.let { clips = it }
+                        speedBefore = null
+                    }
+                )
+                sel != null && trimming -> TrimPanel(
+                    clip = sel,
+                    onDone = { s, e ->
+                        commit(Track.trim(list, selected, s, e))
+                        trimming = false
+                        toast = "Обрезано: ${fmtPrecise(e - s)}"
+                    },
+                    onCancel = { trimming = false }
+                )
+                selected == SEL_MUSIC && m != null -> MusicPanel(
+                    music = m,
+                    beatsInProject = beats.size,
+                    clipVolume = clipVolume,
+                    onMusic = { music = it },
+                    onClipVolume = { clipVolume = it },
+                    onCut = { every ->
+                        val (next, cuts) = Track.splitAtBeats(list, beats, every)
+                        if (cuts == 0) toast = "Биты слишком близко к краям клипов — резать нечего"
+                        else {
+                            commit(next)
+                            toast = "Нарезано по битам: +$cuts разрезов"
+                        }
+                    },
+                    onReplace = { pickAudio.launch("audio/*") },
+                    onDelete = { music = null; selected = -1; toast = "Музыка убрана" },
+                    onBack = { selected = -1 }
+                )
+                else -> Row(
+                    Modifier.fillMaxWidth().background(VC.Panel).horizontalScroll(rememberScrollState()).padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (sel == null) {
+                        Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
+                        Tool(Icons.Rounded.Crop, "Правка") {
+                            if (list.isNotEmpty()) selected = Track.indexAt(list, position)
+                        }
+                        Tool(Icons.Rounded.MusicNote, "Аудио") {
+                            if (music == null) pickAudio.launch("audio/*") else selected = SEL_MUSIC
+                        }
+                        Tool(Icons.Rounded.Speed, "Скорость") {
+                            if (list.isNotEmpty()) {
+                                player.pause()
+                                selected = Track.indexAt(list, position)
+                                speedBefore = list
+                            }
+                        }
+                        Tool(Icons.Rounded.TextFields, "Текст") {
+                            if (list.isNotEmpty()) {
+                                player.pause()
+                                val l = TextLayers.newAt(position, totalRaw)
+                                texts = texts + l
+                                selected = -1
+                                selectedText = l.id
+                            }
+                        }
+                        Tool(Icons.Rounded.AutoAwesome, "Эффекты", dim = true) { toast = "Эффекты — следующий этап" }
+                    } else {
+                        Tool(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Mute) { selected = -1 }
+                        Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
+                        Tool(Icons.Rounded.Speed, "Скорость") { player.pause(); trimming = false; speedBefore = list }
+                        Tool(Icons.Outlined.Diamond, "Кадры") { player.pause(); trimming = false; animBefore = list; animPanel = "keys" }
+                        Tool(Icons.Rounded.Vibration, "Тряска") { trimming = false; animBefore = list; animPanel = "shake" }
+                        Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
+                        Tool(Icons.Rounded.ContentCopy, "Дублировать") {
+                            commit(Track.duplicate(list, selected))
+                            selected += 1
+                            toast = "Клип продублирован"
+                        }
+                        Tool(Icons.Rounded.Delete, "Удалить", tint = Color(0xFFFF5C5C)) {
+                            commit(Track.delete(list, selected))
+                            selected = -1
+                            toast = "Клип удалён"
+                        }
+                    }
+                }
+            }
+        }
+
+        toast?.let {
+            Box(Modifier.fillMaxWidth().systemBarsPadding().padding(top = 60.dp), contentAlignment = Alignment.TopCenter) {
+                Text(
+                    it, color = VC.Fg, fontSize = 13.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(VC.Card).padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        analyzing?.let { p ->
+            BlockingCard {
+                Text("Ищем биты", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text("${(p * 100).toInt()}%", color = VC.Lime, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(progress = { p }, color = VC.Aud, trackColor = VC.Line, modifier = Modifier.width(220.dp))
+                Text("Анализ на телефоне, без интернета", color = VC.Mute, fontSize = 12.sp)
+            }
+        }
+
+        if (askWatermark) {
+            WatermarkDialog(
+                adReady = adReady,
+                onPro = { askWatermark = false; onOpenPro() },
+                onWatchAd = {
+                    askWatermark = false
+                    onShowAd { rewarded ->
+                        if (rewarded) { toast = "Спасибо! Экспорт без водяного знака"; runExport(watermark = false) }
+                        else toast = "Реклама не досмотрена — водяной знак останется"
+                    }
+                },
+                onKeepWatermark = { askWatermark = false; runExport(watermark = true) },
+                onDismiss = { askWatermark = false }
+            )
+        }
+
+        exportState?.let { st ->
+            ExportOverlay(
+                state = st,
+                hasMusic = music != null,
+                hasWatermark = exportWatermark,
+                onCancel = { exporter.cancel(); exportState = null },
+                onClose = { exportState = null }
+            )
+        }
+    }
+}
+
+/** Таймлайн в едином масштабе: клипы, музыка с волной и битами, плейхед. */
+@Composable
+private fun Timeline(
+    clips: List<Clip>,
+    starts: List<Long>,
+    music: Music?,
+    beats: List<Long>,
+    position: Long,
+    playing: Boolean,
+    selected: Int,
+    onClipTap: (Int) -> Unit,
+    onMusicTap: () -> Unit,
+    texts: List<TextLayer>,
+    selectedText: Long?,
+    onTextTap: (Long) -> Unit,
+) {
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    val total = Track.total(clips)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val viewportPx = with(density) { maxWidth.toPx() }
+        val padPx = with(density) { 12.dp.toPx() }
+        val pxPerMs = with(density) { DP_PER_MS.toPx() }
+        // Во время воспроизведения держим плейхед в центре экрана.
+        LaunchedEffect(position, playing) {
+            if (playing) scroll.scrollTo((padPx + position * pxPerMs - viewportPx / 2).toInt().coerceAtLeast(0))
+        }
+        Box(Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp)) {
+            val width = DP_PER_MS * total.toFloat() + 60.dp
+            Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Метки битов над клипами
+                Canvas(Modifier.width(width).height(8.dp)) {
+                    beats.forEach { b ->
+                        drawCircle(VC.Aud, radius = 2.5.dp.toPx(), center = Offset(b * pxPerMs, size.height / 2))
+                    }
+                }
+                // Видео
+                Row(Modifier.height(52.dp)) {
+                    clips.forEachIndexed { i, c ->
+                        val active = position >= starts[i] && position < starts[i + 1]
+                        val isSel = selected == i
+                        Box(
+                            Modifier.width(DP_PER_MS * c.lengthMs.toFloat()).fillMaxHeight().padding(end = 2.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(VC.Lime.copy(alpha = if (active) .85f else .45f))
+                                .then(if (isSel) Modifier.border(2.dp, VC.Fg, RoundedCornerShape(9.dp)) else Modifier)
+                                .clickable { onClipTap(i) }
+                                .padding(6.dp)
+                        ) {
+                            Text(
+                                "${i + 1} · ${fmtPrecise(c.lengthMs)}" + (c.speed?.let { " · ${it.name}" } ?: "") +
+                                    (if (c.keyframes.isNotEmpty()) " · ◆${c.keyframes.size}" else "") +
+                                    (c.shake?.takeUnless { it.isOff }?.let { " · тряска" } ?: ""), color = VC.Ink, fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Clip
+                            )
+                        }
+                    }
+                }
+                // Музыка
+                if (music == null) {
+                    Row(
+                        Modifier.height(36.dp).clip(RoundedCornerShape(9.dp)).background(VC.Card)
+                            .border(1.dp, VC.Aud.copy(alpha = .6f), RoundedCornerShape(9.dp))
+                            .clickable { onMusicTap() }.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Add, null, tint = VC.Aud, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Добавить музыку", color = VC.Fg, fontSize = 12.sp)
+                    }
+                } else {
+                    val len = music.lengthIn(total)
+                    val isSel = selected == SEL_MUSIC
+                    Box(
+                        Modifier.width(DP_PER_MS * len.toFloat()).height(36.dp).clip(RoundedCornerShape(9.dp))
+                            .background(VC.Aud)
+                            .then(if (isSel) Modifier.border(2.dp, VC.Fg, RoundedCornerShape(9.dp)) else Modifier)
+                            .clickable { onMusicTap() }
+                    ) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val env = music.envelope
+                            val step = BeatAnalyzer.ENVELOPE_STEP_MS
+                            val bar = 2.dp.toPx()
+                            var x = 0f
+                            while (x < size.width) {
+                                val ms = music.startMs + (x / pxPerMs).toLong()
+                                val v = env.getOrElse((ms / step).toInt()) { 0f }
+                                val h = (size.height * .8f * v).coerceAtLeast(1f)
+                                drawRect(
+                                    Color.White.copy(alpha = .45f),
+                                    topLeft = Offset(x, (size.height - h) / 2),
+                                    size = Size(bar, h)
+                                )
+                                x += bar * 1.6f
+                            }
+                            beats.forEach { b ->
+                                drawRect(Color.White, topLeft = Offset(b * pxPerMs, size.height - 4.dp.toPx()), size = Size(2.dp.toPx(), 4.dp.toPx()))
+                            }
+                        }
+                        Row(Modifier.padding(horizontal = 8.dp).align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.MusicNote, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(music.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (texts.isNotEmpty()) {
+                    TextTrackRow(texts, selectedText, DP_PER_MS, total, onTextTap)
+                }
+            }
+            // Плейхед
+            Box(
+                Modifier.offset(x = DP_PER_MS * position.toFloat() - 1.dp).width(2.dp)
+                    .height(if (texts.isEmpty()) 110.dp else 144.dp).background(VC.Lime)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MusicPanel(
+    music: Music,
+    beatsInProject: Int,
+    clipVolume: Float,
+    onMusic: (Music) -> Unit,
+    onClipVolume: (Float) -> Unit,
+    onCut: (Int) -> Unit,
+    onReplace: () -> Unit,
+    onDelete: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+    Column(
+        Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.GraphicEq, null, tint = VC.Aud)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(music.name, color = VC.Fg, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${music.bpm.toInt()} BPM · битов в проекте: $beatsInProject",
+                    color = VC.Mute, fontSize = 12.sp, fontFamily = FontFamily.Monospace
+                )
+            }
+            IconButton(onClick = onBack) { Icon(Icons.Rounded.Check, "Готово", tint = VC.Lime) }
+        }
+        LabeledSlider("Громкость музыки", "${(music.volume * 100).toInt()}%", music.volume, 0f..1f, colors) {
+            onMusic(music.copy(volume = it))
+        }
+        LabeledSlider("Звук клипов", "${(clipVolume * 100).toInt()}%", clipVolume, 0f..1f, colors, onClipVolume)
+        val maxStart = (music.durationMs - 1000).coerceAtLeast(0L).toFloat()
+        if (maxStart > 0f) {
+            LabeledSlider("Начало трека", fmtPrecise(music.startMs), music.startMs.toFloat(), 0f..maxStart, colors) {
+                onMusic(music.copy(startMs = it.toLong()))
+            }
+        }
+        Text("Нарезать видео по битам", color = VC.Mute, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            listOf(1 to "Каждый бит", 2 to "Каждые 2", 4 to "Каждые 4").forEach { (n, label) ->
+                Box(
+                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
+                        .border(1.dp, VC.Aud.copy(alpha = .5f), RoundedCornerShape(12.dp)).clickable { onCut(n) },
+                    contentAlignment = Alignment.Center
+                ) { Text(label, color = VC.Fg, fontSize = 12.sp) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction(Icons.Rounded.SwapHoriz, "Заменить", VC.Fg, Modifier.weight(1f), onReplace)
+            SmallAction(Icons.Rounded.Delete, "Убрать", Color(0xFFFF5C5C), Modifier.weight(1f), onDelete)
+        }
+    }
+}
+
+@Composable
+private fun LabeledSlider(
+    label: String,
+    value: String,
+    v: Float,
+    range: ClosedFloatingPointRange<Float>,
+    colors: androidx.compose.material3.SliderColors,
+    onChange: (Float) -> Unit,
+) {
+    Column {
+        Row {
+            Text(label, color = VC.Mute, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(value, color = VC.Fg, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        }
+        Slider(value = v, onValueChange = onChange, valueRange = range, colors = colors, modifier = Modifier.height(30.dp))
+    }
+}
+
+@Composable
+private fun SmallAction(icon: ImageVector, label: String, tint: Color, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card).clickable { onClick() },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = tint, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun SpeedPanel(
+    clip: Clip,
+    beatsInClip: List<Long>,
+    onChange: (SpeedCurve?) -> Unit,
+    onDone: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    // Точки правятся локально и уходят в клип в конце жеста — плеер не пересобирается на каждый пиксель.
+    val points = remember(clip.id) { mutableStateListOf<Float>().apply { addAll(clip.speed?.values ?: List(6) { .5f }) } }
+    var dragIndex by remember { mutableIntStateOf(-1) }
+    fun pushPoints() = onChange(SpeedCurve("Своя", points.toList()).takeUnless { it.isFlat })
+    fun setCurve(c: SpeedCurve?) {
+        points.clear()
+        points.addAll(c?.values ?: List(6) { .5f })
+        onChange(c)
+    }
+
+    Column(Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Скорость", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            Text(
+                "${fmtPrecise(clip.sourceLengthMs)} → ${fmtPrecise(clip.lengthMs)}",
+                color = VC.Mute, fontFamily = FontFamily.Monospace, fontSize = 12.sp
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val current = clip.speed?.name
+            Chip("Нет", current == null) { setCurve(null) }
+            if (beatsInClip.isNotEmpty()) {
+                Chip("Авто по битам", current == "Авто-бит", accent = VC.Aud) {
+                    setCurve(SpeedCurve.fromBeats(clip.sourceLengthMs, beatsInClip))
+                }
+            }
+            SpeedCurve.PRESETS.forEach { p -> Chip(p.name, current == p.name) { setCurve(p) } }
+            listOf(0.5f, 2f).forEach { v ->
+                val c = SpeedCurve.constant(v)
+                Chip(c.name, current == c.name) { setCurve(c) }
+            }
+        }
+        // График: тяните точки вверх (быстрее) и вниз (медленнее).
+        Canvas(
+            Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(14.dp)).background(VC.Bg)
+                .pointerInput(clip.id) {
+                    val pad = 14.dp.toPx()
+                    fun xOf(i: Int) = pad + i * (size.width - 2 * pad) / (points.size - 1)
+                    fun valueAt(y: Float) = (1f - (y - pad) / (size.height - 2 * pad)).coerceIn(0f, 1f)
+                    detectDragGestures(
+                        onDragStart = { o -> dragIndex = points.indices.minByOrNull { abs(xOf(it) - o.x) } ?: -1 },
+                        onDrag = { change, _ -> if (dragIndex >= 0) points[dragIndex] = valueAt(change.position.y) },
+                        onDragEnd = { dragIndex = -1; pushPoints() },
+                        onDragCancel = { dragIndex = -1 }
+                    )
+                }
+        ) {
+            val pad = 14.dp.toPx()
+            val w = size.width - 2 * pad
+            val h = size.height - 2 * pad
+            fun x(u: Float) = pad + u * w
+            fun y(v: Float) = pad + (1 - v) * h
+            drawLine(VC.Line, Offset(pad, y(.5f)), Offset(size.width - pad, y(.5f)), strokeWidth = 1.dp.toPx())
+            beatsInClip.forEach { b ->
+                drawCircle(VC.Aud, 3.dp.toPx(), Offset(x(b.toFloat() / clip.sourceLengthMs), size.height - 5.dp.toPx()))
+            }
+            val tmp = SpeedCurve("", points.toList())
+            val path = Path()
+            for (k in 0..100) {
+                val u = k / 100f
+                val v = SpeedCurve.toValue(tmp.speedAt(u))
+                if (k == 0) path.moveTo(x(u), y(v)) else path.lineTo(x(u), y(v))
+            }
+            drawPath(path, VC.Lime, style = Stroke(width = 3.dp.toPx()))
+            points.forEachIndexed { i, v ->
+                val c = Offset(x(i.toFloat() / (points.size - 1)), y(v))
+                drawCircle(VC.Bg, 9.dp.toPx(), c)
+                drawCircle(if (i == dragIndex) VC.Fg else VC.Lime, 9.dp.toPx(), c, style = Stroke(3.dp.toPx()))
+            }
+        }
+        Row(Modifier.padding(top = 4.dp)) {
+            Text("вверх — быстрее (до 4×), вниз — медленнее (до ¼×), середина — 1×", color = VC.Mute, fontSize = 10.5.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card).clickable { onCancel() },
+                contentAlignment = Alignment.Center
+            ) { Text("Отмена", color = VC.Fg) }
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime).clickable { onDone() },
+                contentAlignment = Alignment.Center
+            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, on: Boolean, accent: Color = VC.Lime, onClick: () -> Unit) {
+    Box(
+        Modifier.height(34.dp).clip(RoundedCornerShape(50))
+            .background(if (on) accent else VC.Card)
+            .border(1.dp, if (on) accent else VC.Line, RoundedCornerShape(50))
+            .clickable { onClick() }.padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (on) VC.Ink else VC.Fg, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+
+@Composable
+private fun TrimPanel(clip: Clip, onDone: (Long, Long) -> Unit, onCancel: () -> Unit) {
+    val src = clip.sourceMs.toFloat()
+    var range by remember(clip.id) { mutableStateOf(clip.startMs.toFloat()..clip.endMs.toFloat()) }
+    Column(Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Обрезка клипа", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            Text(
+                "${fmtPrecise(range.start.toLong())} – ${fmtPrecise(range.endInclusive.toLong())}",
+                color = VC.Mute, fontFamily = FontFamily.Monospace, fontSize = 12.sp
+            )
+        }
+        RangeSlider(
+            value = range,
+            onValueChange = { r -> if (r.endInclusive - r.start >= Clip.MIN_MS) range = r },
+            valueRange = 0f..src,
+            colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card).clickable { onCancel() },
+                contentAlignment = Alignment.Center
+            ) { Text("Отмена", color = VC.Fg) }
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime)
+                    .clickable { onDone(range.start.toLong(), range.endInclusive.toLong()) },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Check, null, tint = VC.Ink, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Готово · ${fmtPrecise((range.endInclusive - range.start).toLong())}", color = VC.Ink, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlockingCard(content: @Composable () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(Color(0xE60E0F0C))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier.padding(32.dp).clip(RoundedCornerShape(24.dp)).background(VC.Panel).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) { content() }
+    }
+}
+
+@Composable
+private fun ExportOverlay(state: Exporter.State, hasMusic: Boolean, hasWatermark: Boolean, onCancel: () -> Unit, onClose: () -> Unit) {
+    BlockingCard {
+        when (state) {
+            is Exporter.State.Running -> {
+                Text("Экспорт видео", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text("${state.percent}%", color = VC.Lime, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(progress = { state.percent / 100f }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(220.dp))
+                Text(
+                    "1080×1920 · H.264" + (if (hasMusic) " · с музыкой" else "") + (if (hasWatermark) " · с водяным знаком" else " · без водяного знака"),
+                    color = VC.Mute, fontSize = 12.sp, textAlign = TextAlign.Center
+                )
+                OverlayButton("Отменить", VC.Card, VC.Fg, onCancel)
+            }
+            is Exporter.State.Done -> {
+                Box(Modifier.size(72.dp).clip(CircleShape).background(VC.Lime), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Check, null, tint = VC.Ink, modifier = Modifier.size(40.dp))
+                }
+                Text("Видео сохранено", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text(state.savedTo, color = VC.Mute, fontSize = 13.sp, textAlign = TextAlign.Center)
+                OverlayButton("Готово", VC.Lime, VC.Ink, onClose)
+            }
+            is Exporter.State.Failed -> {
+                Text("Не получилось", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text(state.message, color = VC.Mute, fontSize = 13.sp, textAlign = TextAlign.Center)
+                OverlayButton("Закрыть", VC.Card, VC.Fg, onClose)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayButton(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.width(200.dp).height(48.dp).clip(RoundedCornerShape(16.dp)).background(bg).clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) { Text(label, color = fg, fontWeight = FontWeight.Bold) }
+}
+
+@Composable
+private fun Tool(
+    icon: ImageVector,
+    label: String,
+    tint: Color = VC.Fg,
+    dim: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier.width(72.dp).clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        val c = if (dim) tint.copy(alpha = .4f) else tint
+        Icon(icon, label, tint = c)
+        Text(label, color = c, fontSize = 11.sp, maxLines = 1)
+    }
+}
