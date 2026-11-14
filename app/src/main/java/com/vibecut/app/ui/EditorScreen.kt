@@ -102,6 +102,8 @@ import com.vibecut.app.export.Exporter
 import com.vibecut.app.model.Clip
 import com.vibecut.app.model.Music
 import com.vibecut.app.model.SpeedCurve
+import com.vibecut.app.model.Project
+import com.vibecut.app.util.keepReadAccess
 import com.vibecut.app.model.Keyframes
 import com.vibecut.app.model.TextLayer
 import com.vibecut.app.model.TextLayers
@@ -134,7 +136,9 @@ private const val SNAP_MS = 150L
 @OptIn(UnstableApi::class)
 @Composable
 fun EditorScreen(
-    uris: List<Uri>,
+    project: Project,
+    /** Сохранить проект; вызывается после паузы в правках, работу с файлами делает вызывающий. */
+    onSave: (Project) -> Unit,
     onBack: () -> Unit,
     isPro: Boolean = false,
     adReady: Boolean = false,
@@ -147,8 +151,8 @@ fun EditorScreen(
 
     // ---- Состояние проекта ----
     var clips by remember { mutableStateOf<List<Clip>?>(null) }
-    var music by remember { mutableStateOf<Music?>(null) }
-    var clipVolume by remember { mutableFloatStateOf(1f) }
+    var music by remember { mutableStateOf(project.music) }
+    var clipVolume by remember { mutableFloatStateOf(project.clipVolume) }
     val undoStack = remember { mutableStateListOf<List<Clip>>() }
     val redoStack = remember { mutableStateListOf<List<Clip>>() }
     var selected by remember { mutableIntStateOf(-1) }
@@ -159,7 +163,7 @@ fun EditorScreen(
     var animPanel by remember { mutableStateOf<String?>(null) }
     var animBefore by remember { mutableStateOf<List<Clip>?>(null) }
     // Текстовые слои проекта и выбранный слой.
-    var texts by remember { mutableStateOf(listOf<TextLayer>()) }
+    var texts by remember { mutableStateOf(project.texts) }
     var selectedText by remember { mutableStateOf<Long?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var exportState by remember { mutableStateOf<Exporter.State?>(null) }
@@ -174,10 +178,22 @@ fun EditorScreen(
         clips = next
     }
 
-    LaunchedEffect(uris) {
-        val loaded = withContext(Dispatchers.IO) { uris.mapNotNull { Clip.load(context, it) } }
-        if (loaded.size < uris.size) toast = "Часть файлов не открылась и пропущена"
-        clips = loaded
+    // Клипы, чьи файлы удалены с телефона, пропускаем, чтобы проект всё равно открылся.
+    LaunchedEffect(project.id) {
+        val ok = withContext(Dispatchers.IO) {
+            project.clips.filter { c ->
+                runCatching { context.contentResolver.openFileDescriptor(c.uri, "r")?.close() != null }.getOrDefault(false)
+            }
+        }
+        if (ok.size < project.clips.size) toast = "Часть видео больше нет на телефоне — они пропущены"
+        clips = ok
+    }
+
+    // Автосохранение: через секунду после последней правки, чтобы не писать файл на каждый пиксель ползунка.
+    LaunchedEffect(clips, music, clipVolume, texts) {
+        val c = clips ?: return@LaunchedEffect
+        delay(1000)
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
@@ -283,8 +299,10 @@ fun EditorScreen(
     }
 
     // ---- Музыка: выбор файла и анализ ----
-    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    // OpenDocument, а не GetContent: только он даёт постоянный доступ к файлу для сохранённых проектов.
+    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        context.keepReadAccess(uri)
         player.pause()
         analyzing = 0f
         scope.launch {
@@ -361,7 +379,7 @@ fun EditorScreen(
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Fg) }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Новый проект", color = VC.Fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(project.name, color = VC.Fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
                     Text(
                         "1080p · 9:16 · ${list.size} клип." + (music?.let { " · ${it.bpm.toInt()} BPM" } ?: ""),
                         color = VC.Mute, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace
@@ -491,7 +509,7 @@ fun EditorScreen(
                         if (selected == i) seekGlobal(starts[i])
                     },
                     onMusicTap = {
-                        if (music == null) pickAudio.launch("audio/*")
+                        if (music == null) pickAudio.launch(arrayOf("audio/*"))
                         else selected = if (selected == SEL_MUSIC) -1 else SEL_MUSIC
                     },
                     texts = texts,
@@ -581,7 +599,7 @@ fun EditorScreen(
                             toast = "Нарезано по битам: +$cuts разрезов"
                         }
                     },
-                    onReplace = { pickAudio.launch("audio/*") },
+                    onReplace = { pickAudio.launch(arrayOf("audio/*")) },
                     onDelete = { music = null; selected = -1; toast = "Музыка убрана" },
                     onBack = { selected = -1 }
                 )
@@ -595,7 +613,7 @@ fun EditorScreen(
                             if (list.isNotEmpty()) selected = Track.indexAt(list, position)
                         }
                         Tool(Icons.Rounded.MusicNote, "Аудио") {
-                            if (music == null) pickAudio.launch("audio/*") else selected = SEL_MUSIC
+                            if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
                         }
                         Tool(Icons.Rounded.Speed, "Скорость") {
                             if (list.isNotEmpty()) {

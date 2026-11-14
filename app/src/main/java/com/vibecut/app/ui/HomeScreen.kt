@@ -34,19 +34,39 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.vibecut.app.model.ProjectSummary
+import androidx.compose.ui.platform.LocalContext
+import com.vibecut.app.util.keepReadAccess
 
 @Composable
-fun HomeScreen(isPro: Boolean, onOpenPro: () -> Unit, onClipsPicked: (List<Uri>) -> Unit) {
+fun HomeScreen(
+    isPro: Boolean,
+    projects: List<ProjectSummary>,
+    onOpenPro: () -> Unit,
+    onClipsPicked: (List<Uri>) -> Unit,
+    onOpenProject: (String) -> Unit,
+    onRenameProject: (String, String) -> Unit,
+    onDuplicateProject: (String) -> Unit,
+    onDeleteProject: (String) -> Unit,
+) {
     // Системный выбор фото и видео: без разрешений на доступ ко всей галерее.
+    val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
-    ) { uris -> if (uris.isNotEmpty()) onClipsPicked(uris) }
+    ) { uris ->
+        // Постоянный доступ, чтобы проект открывался и после перезапуска телефона.
+        uris.forEach { context.keepReadAccess(it) }
+        if (uris.isNotEmpty()) onClipsPicked(uris)
+    }
 
     Column(
         Modifier
             .fillMaxSize()
             .background(VC.Bg)
             .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -99,14 +119,13 @@ fun HomeScreen(isPro: Boolean, onOpenPro: () -> Unit, onClipsPicked: (List<Uri>)
         Spacer(Modifier.height(28.dp))
         Text("Мои проекты", color = VC.Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
-        Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(VC.Panel).padding(20.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Пока пусто", color = VC.Fg, fontWeight = FontWeight.SemiBold)
-                Text("Создайте первый проект — он появится здесь", color = VC.Mute, fontSize = 13.sp)
-            }
-        }
+        ProjectsGrid(
+            projects = projects,
+            onOpen = onOpenProject,
+            onRename = onRenameProject,
+            onDuplicate = onDuplicateProject,
+            onDelete = onDeleteProject,
+        )
+        Spacer(Modifier.height(24.dp))
     }
 }

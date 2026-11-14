@@ -1,0 +1,330 @@
+package com.vibecut.app.model
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+
+/** Проект целиком: всё, что нужно, чтобы восстановить редактор. */
+data class Project(
+    val id: String,
+    val name: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val clips: List<Clip>,
+    val music: Music?,
+    val clipVolume: Float,
+    val texts: List<TextLayer>,
+)
+
+/**
+ * Хранилище проектов: `filesDir/projects/<id>.json` и `<id>.jpg`.
+ * ВСЕ методы работают с файлами — вызывать не на главном потоке (Dispatchers.IO).
+ */
+class ProjectStore(context: Context) {
+
+    private val dir = File(context.filesDir, "projects").apply { mkdirs() }
+
+    private fun isSafeId(id: String) = id.isNotEmpty() && id.none { it == '/' || it == '\\' || it == '.' }
+    private fun jsonFile(id: String) = File(dir, "$id.json")
+    private fun thumbFile(id: String) = File(dir, "$id.jpg")
+
+    /** Список проектов, самые свежие (по updatedAt) первыми. Битые файлы пропускаются. */
+    fun list(): List<ProjectSummary> {
+        dir.mkdirs()
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptyList()
+        return files.mapNotNull { f ->
+            try {
+                val o = JSONObject(f.readText())
+                val id = o.getString("id")
+                val thumb = thumbFile(id)
+                ProjectSummary(
+                    id = id,
+                    name = o.getString("name"),
+                    // Длина и число клипов лежат в корне, чтобы не собирать клипы ради списка.
+                    durationMs = o.optLong("durationMs", 0L),
+                    clipCount = o.optInt("clipCount", 0),
+                    updatedAt = o.getLong("updatedAt"),
+                    thumbPath = if (thumb.exists()) thumb.absolutePath else null,
+                )
+            } catch (e: Exception) {
+                null
+            }
+        }.sortedByDescending { it.updatedAt }
+    }
+
+    /** Загружает проект; null, если файла нет или он нечитаем. */
+    fun load(id: String): Project? {
+        if (!isSafeId(id)) return null
+        return try {
+            val f = jsonFile(id)
+            if (!f.exists()) return null
+            val o = JSONObject(f.readText())
+            Project(
+                id = o.getString("id"),
+                name = o.getString("name"),
+                createdAt = o.getLong("createdAt"),
+                updatedAt = o.getLong("updatedAt"),
+                clips = o.getJSONArray("clips").objects().map { clipFromJson(it) },
+                music = o.optJSONObject("music")?.let { musicFromJson(it) },
+                clipVolume = o.optDouble("clipVolume", 1.0).toFloat(),
+                // Счётчик id у TextLayers снаружи не сдвинуть — выдаём свежие id.
+                texts = o.optJSONArray("texts")?.objects()?.map { textFromJson(it) } ?: emptyList(),
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Сохраняет проект атомарно (tmp + rename). Поле updatedAt ставится на «сейчас»
+     * (в файл и в превью списка), значение из [p] игнорируется.
+     * [thumbnail] — если не null, пишется как JPEG шириной 360 px, качество 80.
+     */
+    fun save(p: Project, thumbnail: Bitmap? = null) {
+        if (!isSafeId(p.id)) return
+        dir.mkdirs()
+        writeAtomic(jsonFile(p.id), projectToJson(p, System.currentTimeMillis()).toString().toByteArray())
+        if (thumbnail != null && thumbnail.width > 0 && thumbnail.height > 0) {
+            val w = 360
+            val h = (thumbnail.height * w / thumbnail.width.toFloat()).toInt().coerceAtLeast(1)
+            val scaled = if (thumbnail.width == w) thumbnail else Bitmap.createScaledBitmap(thumbnail, w, h, true)
+            try {
+                val tmp = File(dir, "${p.id}.jpg.tmp")
+                tmp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+                replace(tmp, thumbFile(p.id))
+            } finally {
+                if (scaled !== thumbnail) scaled.recycle()
+            }
+        }
+    }
+
+    /** Создаёт новый проект с новым id, текущими датами и сразу сохраняет. */
+    fun create(name: String, clips: List<Clip>): Project {
+        val now = System.currentTimeMillis()
+        val p = Project(UUID.randomUUID().toString(), name, now, now, clips, null, 1f, emptyList())
+        save(p)
+        return p
+    }
+
+    /** Переименовывает проект (заодно обновляет updatedAt). */
+    fun rename(id: String, name: String) {
+        val p = load(id) ?: return
+        save(p.copy(name = name))
+    }
+
+    /** Копия проекта с новым id и именем «<имя> (копия)»; превью копируется. */
+    fun duplicate(id: String): Project? {
+        val p = load(id) ?: return null
+        val now = System.currentTimeMillis()
+        val copy = p.copy(
+            id = UUID.randomUUID().toString(),
+            name = p.name + " (копия)",
+            createdAt = now,
+            updatedAt = now,
+        )
+        save(copy)
+        val thumb = thumbFile(id)
+        if (thumb.exists()) {
+            try {
+                thumb.copyTo(thumbFile(copy.id), overwrite = true)
+            } catch (e: Exception) {
+                // Без превью проект всё равно рабочий.
+            }
+        }
+        return copy
+    }
+
+    /** Удаляет JSON и превью проекта. */
+    fun delete(id: String) {
+        if (!isSafeId(id)) return
+        jsonFile(id).delete()
+        thumbFile(id).delete()
+        File(dir, "$id.json.tmp").delete()
+    }
+
+    /** Первое свободное имя «Проект N». */
+    fun nextName(): String {
+        val used = list().map { it.name }.toSet()
+        var n = 1
+        while ("Проект $n" in used) n++
+        return "Проект $n"
+    }
+
+    // ---------- запись ----------
+
+    private fun writeAtomic(target: File, bytes: ByteArray) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        tmp.outputStream().use { it.write(bytes); it.fd.sync() }
+        replace(tmp, target)
+    }
+
+    private fun replace(tmp: File, target: File) {
+        if (!tmp.renameTo(target)) {
+            // Некоторые ФС не заменяют существующий файл при rename.
+            target.delete()
+            if (!tmp.renameTo(target)) throw java.io.IOException("Не удалось записать ${target.name}")
+        }
+    }
+
+    // ---------- JSON: запись ----------
+
+    private fun projectToJson(p: Project, updatedAt: Long) = JSONObject().apply {
+        put("version", 1)
+        put("id", p.id)
+        put("name", p.name)
+        put("createdAt", p.createdAt)
+        put("updatedAt", updatedAt)
+        put("durationMs", p.clips.sumOf { it.lengthMs })
+        put("clipCount", p.clips.size)
+        put("clipVolume", p.clipVolume.toDouble())
+        put("clips", JSONArray().also { a -> p.clips.forEach { a.put(clipToJson(it)) } })
+        p.music?.let { put("music", musicToJson(it)) }
+        put("texts", JSONArray().also { a -> p.texts.forEach { a.put(textToJson(it)) } })
+    }
+
+    private fun clipToJson(c: Clip) = JSONObject().apply {
+        put("uri", c.uri.toString())
+        put("sourceMs", c.sourceMs)
+        put("startMs", c.startMs)
+        put("endMs", c.endMs)
+        c.speed?.let { s ->
+            put("speed", JSONObject().apply {
+                put("name", s.name)
+                put("values", JSONArray().also { a -> s.values.forEach { a.put(it.toDouble()) } })
+            })
+        }
+        put("keyframes", JSONArray().also { a ->
+            c.keyframes.forEach { k ->
+                a.put(JSONObject().apply {
+                    put("timeMs", k.timeMs)
+                    put("x", k.t.x.toDouble())
+                    put("y", k.t.y.toDouble())
+                    put("scale", k.t.scale.toDouble())
+                    put("rotation", k.t.rotation.toDouble())
+                })
+            }
+        })
+        c.shake?.let { s ->
+            put("shake", JSONObject().apply {
+                put("name", s.name)
+                put("amplitude", s.amplitude.toDouble())
+                put("frequency", s.frequency.toDouble())
+                put("rotation", s.rotation.toDouble())
+                put("zoom", s.zoom.toDouble())
+                put("onBeat", s.onBeat)
+            })
+        }
+    }
+
+    private fun musicToJson(m: Music) = JSONObject().apply {
+        put("uri", m.uri.toString())
+        put("name", m.name)
+        put("durationMs", m.durationMs)
+        put("bpm", m.bpm.toDouble())
+        put("beatsMs", JSONArray().also { a -> m.beatsMs.forEach { a.put(it) } })
+        put("envelope", floatsToBase64(m.envelope))
+        put("startMs", m.startMs)
+        put("volume", m.volume.toDouble())
+    }
+
+    private fun textToJson(t: TextLayer) = JSONObject().apply {
+        put("id", t.id)
+        put("text", t.text)
+        put("startMs", t.startMs)
+        put("endMs", t.endMs)
+        put("x", t.x.toDouble())
+        put("y", t.y.toDouble())
+        put("size", t.size.toDouble())
+        put("colorArgb", t.colorArgb)
+        put("bold", t.bold)
+        put("outline", t.outline)
+        put("shadow", t.shadow)
+    }
+
+    // ---------- JSON: чтение ----------
+
+    private fun clipFromJson(o: JSONObject): Clip {
+        val sourceMs = o.getLong("sourceMs")
+        return Clip(
+            id = Clip.nextId(), // id живут только в сессии
+            uri = Uri.parse(o.getString("uri")),
+            sourceMs = sourceMs,
+            startMs = o.optLong("startMs", 0L),
+            endMs = o.optLong("endMs", sourceMs),
+            speed = o.optJSONObject("speed")?.let { s ->
+                SpeedCurve(s.getString("name"), s.getJSONArray("values").let { a ->
+                    List(a.length()) { a.getDouble(it).toFloat() }
+                })
+            },
+            keyframes = o.optJSONArray("keyframes")?.objects()?.map { k ->
+                Keyframe(
+                    k.getLong("timeMs"),
+                    Transform(
+                        k.getDouble("x").toFloat(),
+                        k.getDouble("y").toFloat(),
+                        k.getDouble("scale").toFloat(),
+                        k.getDouble("rotation").toFloat(),
+                    ),
+                )
+            } ?: emptyList(),
+            shake = o.optJSONObject("shake")?.let { s ->
+                Shake(
+                    name = s.getString("name"),
+                    amplitude = s.getDouble("amplitude").toFloat(),
+                    frequency = s.getDouble("frequency").toFloat(),
+                    rotation = s.getDouble("rotation").toFloat(),
+                    zoom = s.getDouble("zoom").toFloat(),
+                    onBeat = s.getBoolean("onBeat"),
+                )
+            },
+        )
+    }
+
+    private fun musicFromJson(o: JSONObject) = Music(
+        uri = Uri.parse(o.getString("uri")),
+        name = o.getString("name"),
+        durationMs = o.getLong("durationMs"),
+        bpm = o.getDouble("bpm").toFloat(),
+        beatsMs = o.getJSONArray("beatsMs").let { a -> List(a.length()) { a.getLong(it) } },
+        envelope = base64ToFloats(o.optString("envelope", "")),
+        startMs = o.optLong("startMs", 0L),
+        volume = o.optDouble("volume", 1.0).toFloat(),
+    )
+
+    private fun textFromJson(o: JSONObject) = TextLayer(
+        id = TextLayers.nextId(),
+        text = o.getString("text"),
+        startMs = o.getLong("startMs"),
+        endMs = o.getLong("endMs"),
+        x = o.optDouble("x", 0.0).toFloat(),
+        y = o.optDouble("y", 0.0).toFloat(),
+        size = o.optDouble("size", 1.0).toFloat(),
+        colorArgb = o.optInt("colorArgb", 0xFFF4F5F0.toInt()),
+        bold = o.optBoolean("bold", true),
+        outline = o.optBoolean("outline", false),
+        shadow = o.optBoolean("shadow", true),
+    )
+
+    private fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+
+    private fun floatsToBase64(f: FloatArray): String {
+        val buf = ByteBuffer.allocate(f.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        buf.asFloatBuffer().put(f)
+        return Base64.encodeToString(buf.array(), Base64.NO_WRAP)
+    }
+
+    private fun base64ToFloats(s: String): FloatArray {
+        if (s.isEmpty()) return FloatArray(0)
+        val bytes = Base64.decode(s, Base64.NO_WRAP)
+        val out = FloatArray(bytes.size / 4)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(out)
+        return out
+    }
+}
