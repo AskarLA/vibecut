@@ -102,6 +102,13 @@ import com.vibecut.app.export.Exporter
 import com.vibecut.app.model.Clip
 import com.vibecut.app.model.Music
 import com.vibecut.app.model.SpeedCurve
+import com.vibecut.app.model.GradeLut
+import com.vibecut.app.export.previewGradeEffects
+import com.vibecut.app.model.ColorGrade
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import androidx.compose.runtime.produceState
+import androidx.compose.material.icons.rounded.Palette
 import com.vibecut.app.model.Project
 import com.vibecut.app.util.keepReadAccess
 import com.vibecut.app.model.Keyframes
@@ -164,6 +171,10 @@ fun EditorScreen(
     var animBefore by remember { mutableStateOf<List<Clip>?>(null) }
     // Текстовые слои проекта и выбранный слой.
     var texts by remember { mutableStateOf(project.texts) }
+    // Цветокор всего ролика; «До / После» временно выключает его только в превью.
+    var grade by remember { mutableStateOf(project.grade) }
+    var gradeBypass by remember { mutableStateOf(false) }
+    var scopeMode by remember { mutableStateOf(ScopeMode.WAVEFORM) }
     var selectedText by remember { mutableStateOf<Long?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var exportState by remember { mutableStateOf<Exporter.State?>(null) }
@@ -190,14 +201,16 @@ fun EditorScreen(
     }
 
     // Автосохранение: через секунду после последней правки, чтобы не писать файл на каждый пиксель ползунка.
-    LaunchedEffect(clips, music, clipVolume, texts) {
+    LaunchedEffect(clips, music, clipVolume, texts, grade) {
         val c = clips ?: return@LaunchedEffect
         delay(1000)
-        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts))
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
-    val player = remember { ExoPlayer.Builder(context).build() }
+    // Эффекты цвета передаём ДО запуска плеера и никогда не пустыми: иначе ExoPlayer не создаёт
+    // конвейер обработки кадров, и цветокор в превью не включается (проверено на эмуляторе).
+    val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewGradeEffects(project.grade)) } }
     val musicPlayer = remember { ExoPlayer.Builder(context).build() }
     val exporter = remember { Exporter(context) }
     DisposableEffect(Unit) {
@@ -326,6 +339,41 @@ fun EditorScreen(
         }
     }
 
+    // ---- Цветокор в превью: те же эффекты Media3, что и в экспорте ----
+    // Таблица цвета считается ~10–30 мс, поэтому ждём паузу в движении ползунка.
+    LaunchedEffect(grade, gradeBypass) {
+        delay(120)
+        val fx = withContext(Dispatchers.Default) { previewGradeEffects(if (gradeBypass) ColorGrade.NEUTRAL else grade) }
+        player.setVideoEffects(fx)
+        // На паузе новых кадров нет — просим плеер перерисовать текущий уже с новым цветом.
+        if (!player.isPlaying && player.mediaItemCount > 0) player.seekTo(player.currentMediaItemIndex, player.currentPosition)
+    }
+    // Scopes: маленький кадр под плейхедом, цвет к нему применяем той же таблицей.
+    var scopeFrame by remember { mutableStateOf<Bitmap?>(null) }
+    val scopeLut by produceState<GradeLut?>(null, grade, gradeBypass) {
+        value = if (gradeBypass) null else withContext(Dispatchers.Default) { GradeLut(grade) }
+    }
+    LaunchedEffect(animPanel == "grade", position / 250, clips) {
+        if (animPanel != "grade" || list.isEmpty()) return@LaunchedEffect
+        delay(150)
+        val i = Track.indexAt(list, position)
+        val c = list[i]
+        val srcMs = c.startMs + c.srcOffsetAt(position - starts[i])
+        scopeFrame = withContext(Dispatchers.IO) {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(context, c.uri)
+                r.getFrameAtTime(srcMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { f ->
+                    Bitmap.createScaledBitmap(f, 90, (90f * f.height / f.width).toInt().coerceAtLeast(1), true)
+                }
+            } catch (e: Exception) {
+                null
+            } finally {
+                r.release()
+            }
+        }
+    }
+
     // ---- Действия ----
     fun replaceClip(i: Int, c: Clip) {
         clips = list.toMutableList().also { it[i] = c }
@@ -360,7 +408,7 @@ fun EditorScreen(
 
     fun runExport(watermark: Boolean) {
         exportWatermark = watermark
-        exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats) { exportState = it }
+        exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade) { exportState = it }
     }
 
     /** У PRO экспорт сразу без знака; у бесплатных сначала выбор: PRO, реклама или со знаком. */
@@ -549,6 +597,14 @@ fun EditorScreen(
                         }
                     )
                 }
+                animPanel == "grade" -> GradePanel(
+                    grade = grade,
+                    onChange = { grade = it },
+                    bypass = gradeBypass,
+                    onBypassChange = { gradeBypass = it },
+                    onDone = { animPanel = null; gradeBypass = false },
+                    scopes = { ScopesView(scopeFrame, scopeLut, scopeMode, { scopeMode = it }) },
+                )
                 sel != null && animPanel == "shake" -> ShakePanel(
                     shake = sel.shake,
                     hasBeats = beats.isNotEmpty(),
@@ -622,6 +678,7 @@ fun EditorScreen(
                                 speedBefore = list
                             }
                         }
+                        Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); selected = -1; animPanel = "grade" }
                         Tool(Icons.Rounded.TextFields, "Текст") {
                             if (list.isNotEmpty()) {
                                 player.pause()
@@ -638,6 +695,7 @@ fun EditorScreen(
                         Tool(Icons.Rounded.Speed, "Скорость") { player.pause(); trimming = false; speedBefore = list }
                         Tool(Icons.Outlined.Diamond, "Кадры") { player.pause(); trimming = false; animBefore = list; animPanel = "keys" }
                         Tool(Icons.Rounded.Vibration, "Тряска") { trimming = false; animBefore = list; animPanel = "shake" }
+                        Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
                         Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
                         Tool(Icons.Rounded.ContentCopy, "Дублировать") {
                             commit(Track.duplicate(list, selected))

@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.vibecut.app.model.Clip
+import com.vibecut.app.model.ColorGrade
+import com.vibecut.app.model.ColorWheel
+import com.vibecut.app.model.GradeCurve
 import com.vibecut.app.model.Keyframe
 import com.vibecut.app.model.Music
 import com.vibecut.app.model.ProjectStore
@@ -43,7 +46,12 @@ class ProjectStoreTest {
         val text = TextLayer(id = 7, text = "Привет\nмир", startMs = 500, endMs = 3500, x = .1f, y = -.3f, size = 1.4f, outline = true)
 
         val created = store.create("Тест сохранения", listOf(clip))
-        val full = created.copy(music = music, clipVolume = .4f, texts = listOf(text))
+        val grade = ColorGrade(
+            exposure = 12f, contrast = -20f, temperature = 35f, saturation = 15f,
+            lift = ColorWheel(-.4f, .2f, .1f), gain = ColorWheel(.3f, .1f, 0f),
+            master = GradeCurve(listOf(0f, .2f, .5f, .8f, 1f)), look = "Teal & Orange", lookAmount = 60f, vignette = 40f,
+        )
+        val full = created.copy(music = music, clipVolume = .4f, texts = listOf(text), grade = grade)
         store.save(full, Bitmap.createBitmap(720, 1280, Bitmap.Config.ARGB_8888))
 
         val loaded = store.load(created.id)
@@ -66,6 +74,8 @@ class ProjectStoreTest {
         assertTrue("огибающая волны", music.envelope.contentEquals(m.envelope))
         assertEquals(listOf(300L, 20000L), listOf(m.startMs, m.durationMs))
         assertEquals(.8f, m.volume, 1e-4f)
+
+        assertEquals("цветокор", grade, loaded.grade)
 
         val t = loaded.texts.single()
         assertEquals(text.copy(id = t.id), t)

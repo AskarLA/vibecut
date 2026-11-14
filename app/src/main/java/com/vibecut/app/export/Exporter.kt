@@ -22,6 +22,7 @@ import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedProvider
 import com.vibecut.app.model.Music
+import com.vibecut.app.model.ColorGrade
 import com.vibecut.app.model.TextLayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
@@ -63,6 +64,7 @@ class Exporter(private val context: Context) {
         clipVolume: Float,
         watermark: Boolean,
         texts: List<TextLayer> = emptyList(),
+        grade: ColorGrade = ColorGrade.NEUTRAL,
         beatsMs: List<Long> = emptyList(),
         onState: (State) -> Unit,
     ) {
@@ -78,6 +80,9 @@ class Exporter(private val context: Context) {
                 // поэтому вычитаем начало клипа, чтобы получить время внутри клипа.
                 if (c.hasMotion) add(transformEffect { us -> c.transformAt((us / 1000 - starts[i]).coerceAtLeast(0L), starts[i], beatsMs) })
                 // Водяной знак — после движения, чтобы он не трясся вместе с кадром.
+                // Цветокор после движения: виньетка остаётся по краям кадра, а не трясётся вместе с ним.
+                // Эффекты создаём на каждый клип — LUT держит свою GL-текстуру, делить один объект нельзя.
+                addAll(gradeEffects(grade))
                 if (watermark) add(OverlayEffect(listOf(watermarkOverlay())))
             }
             EditedMediaItem.Builder(c.toMediaItem())

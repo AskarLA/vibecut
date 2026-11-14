@@ -21,6 +21,8 @@ data class Project(
     val music: Music?,
     val clipVolume: Float,
     val texts: List<TextLayer>,
+    /** Цветокор всего ролика. */
+    val grade: ColorGrade = ColorGrade.NEUTRAL,
 )
 
 /**
@@ -76,6 +78,8 @@ class ProjectStore(context: Context) {
                 clipVolume = o.optDouble("clipVolume", 1.0).toFloat(),
                 // Счётчик id у TextLayers снаружи не сдвинуть — выдаём свежие id.
                 texts = o.optJSONArray("texts")?.objects()?.map { textFromJson(it) } ?: emptyList(),
+                // Старые файлы без цветокора открываются без изменений цвета.
+                grade = o.optJSONObject("grade")?.let { gradeFromJson(it) } ?: ColorGrade.NEUTRAL,
             )
         } catch (e: Exception) {
             null
@@ -187,6 +191,7 @@ class ProjectStore(context: Context) {
         put("clips", JSONArray().also { a -> p.clips.forEach { a.put(clipToJson(it)) } })
         p.music?.let { put("music", musicToJson(it)) }
         put("texts", JSONArray().also { a -> p.texts.forEach { a.put(textToJson(it)) } })
+        if (!p.grade.isNeutral) put("grade", gradeToJson(p.grade))
     }
 
     private fun clipToJson(c: Clip) = JSONObject().apply {
@@ -313,6 +318,53 @@ class ProjectStore(context: Context) {
     )
 
     private fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+
+    // ---- Цветокор ----
+    private fun wheelToJson(w: ColorWheel) = JSONObject().apply {
+        put("x", w.x.toDouble()); put("y", w.y.toDouble()); put("luma", w.luma.toDouble())
+    }
+
+    private fun wheelFromJson(o: JSONObject?) = if (o == null) ColorWheel() else ColorWheel(
+        o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(), o.optDouble("luma", 0.0).toFloat()
+    )
+
+    private fun curveToJson(c: GradeCurve) = JSONArray().also { a -> c.points.forEach { a.put(it.toDouble()) } }
+
+    private fun curveFromJson(a: JSONArray?): GradeCurve {
+        if (a == null || a.length() != GradeCurve.IDENTITY.size) return GradeCurve()
+        return GradeCurve(List(a.length()) { a.getDouble(it).toFloat() })
+    }
+
+    private fun gradeToJson(g: ColorGrade) = JSONObject().apply {
+        put("exposure", g.exposure.toDouble()); put("contrast", g.contrast.toDouble())
+        put("highlights", g.highlights.toDouble()); put("shadows", g.shadows.toDouble())
+        put("whites", g.whites.toDouble()); put("blacks", g.blacks.toDouble())
+        put("temperature", g.temperature.toDouble()); put("tint", g.tint.toDouble())
+        put("saturation", g.saturation.toDouble()); put("vibrance", g.vibrance.toDouble())
+        put("lift", wheelToJson(g.lift)); put("gamma", wheelToJson(g.gamma))
+        put("gain", wheelToJson(g.gain)); put("offset", wheelToJson(g.offset))
+        put("master", curveToJson(g.master)); put("red", curveToJson(g.red))
+        put("green", curveToJson(g.green)); put("blue", curveToJson(g.blue))
+        g.look?.let { put("look", it) }
+        put("lookAmount", g.lookAmount.toDouble())
+        put("vignette", g.vignette.toDouble())
+    }
+
+    private fun gradeFromJson(o: JSONObject): ColorGrade {
+        fun f(k: String, d: Double = 0.0) = o.optDouble(k, d).toFloat()
+        return ColorGrade(
+            exposure = f("exposure"), contrast = f("contrast"), highlights = f("highlights"), shadows = f("shadows"),
+            whites = f("whites"), blacks = f("blacks"), temperature = f("temperature"), tint = f("tint"),
+            saturation = f("saturation"), vibrance = f("vibrance"),
+            lift = wheelFromJson(o.optJSONObject("lift")), gamma = wheelFromJson(o.optJSONObject("gamma")),
+            gain = wheelFromJson(o.optJSONObject("gain")), offset = wheelFromJson(o.optJSONObject("offset")),
+            master = curveFromJson(o.optJSONArray("master")), red = curveFromJson(o.optJSONArray("red")),
+            green = curveFromJson(o.optJSONArray("green")), blue = curveFromJson(o.optJSONArray("blue")),
+            look = if (o.has("look")) o.getString("look") else null,
+            lookAmount = f("lookAmount", 80.0),
+            vignette = f("vignette"),
+        )
+    }
 
     private fun floatsToBase64(f: FloatArray): String {
         val buf = ByteBuffer.allocate(f.size * 4).order(ByteOrder.LITTLE_ENDIAN)
