@@ -9,3 +9,8 @@
 .externalNativeBuild
 .cxx
 .kotlin/
+
+# Ключ подписи и пароли — никогда не в git
+keystore.properties
+*.jks
+*.keystore
