@@ -27,6 +27,7 @@ import com.vibecut.app.model.TextLayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import com.vibecut.app.model.FxType
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.transformer.Composition
@@ -73,6 +74,18 @@ class Exporter(private val context: Context) {
         val starts = clips.runningFold(0L) { acc, c -> acc + c.lengthMs }
         val items = clips.mapIndexed { i, c ->
             val videoEffects = buildList {
+                val clipMs = { us: Long -> (us / 1000 - starts[i]).coerceAtLeast(0L) }
+                // «Плавное замедление» первым: дорисованные кадры дальше проходят все эффекты по своему времени.
+                c.effects.firstOrNull { it.enabled && it.type == FxType.SMOOTH_SLOWMO }?.let { e ->
+                    add(SmoothSlowMoEffect { us -> e.valueAt("blend", clipMs(us)) / 100f })
+                }
+                // Шейдерные эффекты — на исходном кадре, до вписывания в 9:16 и до движения: так же, как в превью,
+                // где движение добавляет Compose поверх уже обработанного кадра.
+                for (type in FxType.entries) if (type.isShader) {
+                    c.effects.filter { it.enabled && it.type == type }.forEach { e ->
+                        add(FxGlEffect(type) { us -> fxFrameAt(e, c, clipMs(us), starts[i], beatsMs) })
+                    }
+                }
                 // Вертикальный кадр 9:16; клипы другой формы вписываются с полями.
                 add(Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT))
                 // Ключевые кадры и тряска двигают уже готовый кадр 9:16 — как в превью.

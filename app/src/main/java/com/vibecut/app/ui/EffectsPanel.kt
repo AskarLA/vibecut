@@ -1,0 +1,299 @@
+package com.vibecut.app.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Diamond
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vibecut.app.model.ClipEffect
+import com.vibecut.app.model.Fx
+import com.vibecut.app.model.FxParam
+import com.vibecut.app.model.FxSpec
+import com.vibecut.app.model.FxType
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private val EfRed = Color(0xFFFF5252)
+
+/**
+ * Панель «Эффекты»: список эффектов клипа, добавление и правка параметров с ключами.
+ * Вертикальную прокрутку даёт родитель, своей прокрутки здесь нет.
+ */
+@Composable
+fun EffectsPanel(
+    effects: List<ClipEffect>,
+    clipLengthMs: Long,
+    /** Плейхед от начала клипа, мс. */
+    playheadMs: Long,
+    shakeName: String?,
+    onOpenShake: () -> Unit,
+    onChange: (List<ClipEffect>) -> Unit,
+    onSeek: (clipMs: Long) -> Unit,
+    onDone: () -> Unit,
+) {
+    // id эффекта в режиме правки; null — список.
+    var editId by remember { mutableStateOf<Long?>(null) }
+    val editing = effects.firstOrNull { it.id == editId }
+
+    Column(
+        Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Кнопка сверху: графики ниже могут перехватывать свайпы.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Эффекты", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Spacer(Modifier.width(10.dp))
+            Text("${effects.size}", color = VC.Mute, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Box(
+                Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime)
+                    .clickable { onDone() }.padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
+        }
+
+        if (editing == null) {
+            EfList(
+                effects = effects, shakeName = shakeName, onOpenShake = onOpenShake,
+                onToggle = { e -> onChange(effects.map { if (it.id == e.id) it.copy(enabled = !it.enabled) else it }) },
+                onEdit = { editId = it.id },
+                onAdd = { type ->
+                    val e = ClipEffect(type = type)
+                    onChange(effects + e)
+                    editId = e.id
+                }
+            )
+        } else {
+            EfEdit(
+                effect = editing, clipLengthMs = clipLengthMs, playheadMs = playheadMs,
+                onBack = { editId = null },
+                onUpdate = { ne -> onChange(effects.map { if (it.id == ne.id) ne else it }) },
+                onDelete = { onChange(effects.filter { it.id != editing.id }); editId = null },
+                onSeek = onSeek,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EfList(
+    effects: List<ClipEffect>,
+    shakeName: String?,
+    onOpenShake: () -> Unit,
+    onToggle: (ClipEffect) -> Unit,
+    onEdit: (ClipEffect) -> Unit,
+    onAdd: (FxType) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
+            .clickable { onOpenShake() }.padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Тряска", color = VC.Fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(shakeName ?: "Нет", color = if (shakeName != null) VC.Lime else VC.Mute, fontSize = 13.sp)
+        Text("  ›", color = VC.Mute, fontSize = 16.sp)
+    }
+
+    effects.forEach { e ->
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
+                .clickable { onEdit(e) }.padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                e.type.title, color = if (e.enabled) VC.Fg else VC.Mute, fontSize = 14.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (e.hasKeys) Text("◆ ", color = VC.Lime, fontSize = 13.sp)
+            Switch(
+                checked = e.enabled, onCheckedChange = { onToggle(e) },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = VC.Ink, checkedTrackColor = VC.Lime,
+                    uncheckedThumbColor = VC.Mute, uncheckedTrackColor = VC.Line, uncheckedBorderColor = VC.Line
+                )
+            )
+        }
+    }
+
+    Text("+ Добавить эффект", color = VC.Lime, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+    FxType.entries.chunked(2).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { t ->
+                Column(
+                    Modifier.weight(1f).heightIn(min = 64.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
+                        .clickable { onAdd(t) }.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(t.title, color = VC.Fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(t.hint, color = VC.Mute, fontSize = 10.5.sp, lineHeight = 13.sp, maxLines = 2)
+                }
+            }
+            if (row.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun EfEdit(
+    effect: ClipEffect,
+    clipLengthMs: Long,
+    playheadMs: Long,
+    onBack: () -> Unit,
+    onUpdate: (ClipEffect) -> Unit,
+    onDelete: () -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    Row(
+        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).clickable { onBack() }.padding(end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) { Text("‹ Эффекты", color = VC.Lime, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+
+    Column {
+        Text(effect.type.title, color = VC.Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(effect.type.hint, color = VC.Mute, fontSize = 11.sp, lineHeight = 15.sp)
+    }
+
+    effect.type.specs.forEach { spec ->
+        EfParamRow(spec, effect, clipLengthMs, playheadMs, onUpdate, onSeek)
+    }
+
+    Text(
+        "◆ — ключ под плейхедом. Поставьте два ключа в разных местах — эффект будет меняться во времени",
+        color = VC.Mute, fontSize = 11.sp, lineHeight = 15.sp
+    )
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card)
+                .clickable { onDelete() },
+            contentAlignment = Alignment.Center
+        ) { Text("Удалить эффект", color = EfRed, fontSize = 13.sp) }
+        Box(
+            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card)
+                .clickable {
+                    // Ключи убираем, значение фиксируем таким, каким оно сейчас под плейхедом.
+                    onUpdate(effect.copy(params = effect.params.mapValues { (_, p) ->
+                        if (p.keys.isEmpty()) p else FxParam(Fx.eval(p, playheadMs))
+                    }))
+                },
+            contentAlignment = Alignment.Center
+        ) { Text("Сбросить ключи", color = VC.Fg, fontSize = 13.sp) }
+    }
+}
+
+@Composable
+private fun EfParamRow(
+    spec: FxSpec,
+    effect: ClipEffect,
+    clipLengthMs: Long,
+    playheadMs: Long,
+    onUpdate: (ClipEffect) -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    val param = effect.params[spec.id] ?: FxParam(spec.default)
+    val v = effect.valueAt(spec.id, playheadMs)
+    val keyHere = Fx.keyNear(param, playheadMs) >= 0
+    val animated = param.keys.isNotEmpty()
+    val text = when {
+        spec.max - spec.min >= 20f -> v.roundToInt().toString()
+        else -> "%.1f".format(v)
+    } + spec.unit
+
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(spec.title, color = VC.Mute, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(text, color = VC.Fg, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            Spacer(Modifier.width(6.dp))
+            // Ромб-ключ: залит — ключ под плейхедом, контур — ключи есть в другом месте, серый — нет ключей.
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (keyHere) VC.Lime else Color.Transparent)
+                    .then(if (animated && !keyHere) Modifier.border(1.5.dp, VC.Lime, RoundedCornerShape(12.dp)) else Modifier)
+                    .clickable { onUpdate(Fx.toggleKey(effect, spec.id, playheadMs)) },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (keyHere) Icons.Rounded.Diamond else Icons.Outlined.Diamond, null,
+                    tint = when { keyHere -> VC.Ink; animated -> VC.Lime; else -> VC.Mute },
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Slider(
+            value = v.coerceIn(spec.min, spec.max),
+            onValueChange = { onUpdate(Fx.setValue(effect, spec.id, playheadMs, it)) },
+            valueRange = spec.min..spec.max,
+            colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
+            modifier = Modifier.height(44.dp)
+        )
+        if (animated) EfKeyStrip(param, clipLengthMs, playheadMs, onSeek)
+    }
+}
+
+/** Тонкая лента 24dp: ключи параметра по длине клипа и линия плейхеда; тап по ромбу — перемотка. */
+@Composable
+private fun EfKeyStrip(param: FxParam, clipLengthMs: Long, playheadMs: Long, onSeek: (Long) -> Unit) {
+    val len = clipLengthMs.coerceAtLeast(1L).toFloat()
+    Canvas(
+        Modifier.fillMaxWidth().height(24.dp).clip(RoundedCornerShape(6.dp)).background(VC.Card)
+            .pointerInput(param.keys, clipLengthMs) {
+                detectTapGestures { pos ->
+                    val pad = 12.dp.toPx()
+                    val w = (size.width - 2 * pad).coerceAtLeast(1f)
+                    val hit = param.keys.minByOrNull { abs(pad + w * it.timeMs / len - pos.x) }
+                    if (hit != null && abs(pad + w * hit.timeMs / len - pos.x) <= 22.dp.toPx()) onSeek(hit.timeMs)
+                }
+            }
+    ) {
+        val pad = 12.dp.toPx()
+        val w = (size.width - 2 * pad).coerceAtLeast(1f)
+        val cy = size.height / 2
+        val px = pad + w * (playheadMs / len).coerceIn(0f, 1f)
+        drawLine(VC.Line, Offset(pad, cy), Offset(pad + w, cy), strokeWidth = 2.dp.toPx())
+        drawLine(VC.Fg, Offset(px, 0f), Offset(px, size.height), strokeWidth = 1.5.dp.toPx())
+        val r = 6.dp.toPx()
+        param.keys.forEach { k ->
+            val x = pad + w * (k.timeMs / len).coerceIn(0f, 1f)
+            val d = Path().apply {
+                moveTo(x, cy - r); lineTo(x + r, cy); lineTo(x, cy + r); lineTo(x - r, cy); close()
+            }
+            drawPath(d, VC.Lime)
+        }
+    }
+}

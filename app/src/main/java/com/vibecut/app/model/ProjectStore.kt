@@ -180,7 +180,7 @@ class ProjectStore(context: Context) {
     // ---------- JSON: запись ----------
 
     private fun projectToJson(p: Project, updatedAt: Long) = JSONObject().apply {
-        put("version", 2)
+        put("version", 3)
         put("id", p.id)
         put("name", p.name)
         put("createdAt", p.createdAt)
@@ -213,16 +213,11 @@ class ProjectStore(context: Context) {
                     put("y", k.t.y.toDouble())
                     put("scale", k.t.scale.toDouble())
                     put("rotation", k.t.rotation.toDouble())
-                    if (k.easing != Easing.DEFAULT) put("easing", JSONObject().apply {
-                        put("name", k.easing.name)
-                        put("x1", k.easing.x1.toDouble())
-                        put("y1", k.easing.y1.toDouble())
-                        put("x2", k.easing.x2.toDouble())
-                        put("y2", k.easing.y2.toDouble())
-                    })
+                    if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
                 })
             }
         })
+        if (c.effects.isNotEmpty()) put("effects", JSONArray().also { a -> c.effects.forEach { a.put(effectToJson(it)) } })
         c.shake?.let { s ->
             put("shake", JSONObject().apply {
                 put("name", s.name)
@@ -284,16 +279,10 @@ class ProjectStore(context: Context) {
                         k.getDouble("scale").toFloat(),
                         k.getDouble("rotation").toFloat(),
                     ),
-                    k.optJSONObject("easing")?.let { e ->
-                        val name = e.optString("name")
-                        Easing.PRESETS.firstOrNull { it.name == name } ?: Easing(
-                            name.ifEmpty { Easing.CUSTOM },
-                            e.getDouble("x1").toFloat(), e.getDouble("y1").toFloat(),
-                            e.getDouble("x2").toFloat(), e.getDouble("y2").toFloat(),
-                        )
-                    } ?: Easing.DEFAULT,
+                    k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
                 )
             } ?: emptyList(),
+            effects = o.optJSONArray("effects")?.objects()?.mapNotNull { effectFromJson(it) } ?: emptyList(),
             shake = o.optJSONObject("shake")?.let { s ->
                 Shake(
                     name = s.getString("name"),
@@ -304,6 +293,66 @@ class ProjectStore(context: Context) {
                     onBeat = s.getBoolean("onBeat"),
                 )
             },
+        )
+    }
+
+    private fun easingToJson(e: Easing) = JSONObject().apply {
+        put("name", e.name)
+        put("x1", e.x1.toDouble()); put("y1", e.y1.toDouble())
+        put("x2", e.x2.toDouble()); put("y2", e.y2.toDouble())
+    }
+
+    private fun easingFromJson(e: JSONObject): Easing {
+        val name = e.optString("name")
+        return Easing.PRESETS.firstOrNull { it.name == name } ?: Easing(
+            name.ifEmpty { Easing.CUSTOM },
+            e.getDouble("x1").toFloat(), e.getDouble("y1").toFloat(),
+            e.getDouble("x2").toFloat(), e.getDouble("y2").toFloat(),
+        )
+    }
+
+    private fun effectToJson(e: ClipEffect) = JSONObject().apply {
+        put("id", e.id)
+        put("type", e.type.name)
+        put("enabled", e.enabled)
+        put("params", JSONObject().also { po ->
+            e.params.forEach { (name, p) ->
+                po.put(name, JSONObject().apply {
+                    put("value", p.value.toDouble())
+                    if (p.keys.isNotEmpty()) put("keys", JSONArray().also { a ->
+                        p.keys.forEach { k ->
+                            a.put(JSONObject().apply {
+                                put("t", k.timeMs)
+                                put("v", k.v.toDouble())
+                                if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
+                            })
+                        }
+                    })
+                })
+            }
+        })
+    }
+
+    /** null — неизвестный тип (файл из более новой версии): эффект пропускаем. */
+    private fun effectFromJson(o: JSONObject): ClipEffect? {
+        val type = FxType.entries.firstOrNull { it.name == o.optString("type") } ?: return null
+        val po = o.optJSONObject("params")
+        // Параметры берём по спецификации типа: недостающие получают значения по умолчанию.
+        val params = type.specs.associate { spec ->
+            val pj = po?.optJSONObject(spec.id)
+            spec.id to if (pj == null) FxParam(spec.default) else FxParam(
+                value = pj.optDouble("value", spec.default.toDouble()).toFloat(),
+                keys = pj.optJSONArray("keys")?.objects()?.map { k ->
+                    FxKey(
+                        k.getLong("t"), k.getDouble("v").toFloat(),
+                        k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
+                    )
+                }?.sortedBy { it.timeMs } ?: emptyList(),
+            )
+        }
+        return ClipEffect(
+            id = if (o.has("id")) o.getLong("id") else Fx.nextId(),
+            type = type, params = params, enabled = o.optBoolean("enabled", true),
         )
     }
 

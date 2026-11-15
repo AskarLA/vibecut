@@ -1,0 +1,160 @@
+package com.vibecut.app.model
+
+import java.util.concurrent.atomic.AtomicLong
+
+/** Ключ параметра эффекта: значение v в момент timeMs (выходное время от начала клипа). */
+data class FxKey(val timeMs: Long, val v: Float, val easing: Easing = Easing.DEFAULT)
+
+/** Параметр эффекта: постоянное значение, а если есть ключи — анимация по ключам (value тогда не используется). */
+data class FxParam(val value: Float, val keys: List<FxKey> = emptyList())
+
+/** Описание ползунка параметра. */
+data class FxSpec(val id: String, val title: String, val min: Float, val max: Float, val default: Float, val unit: String = "")
+
+/**
+ * Виды эффектов. Порядок в enum = порядок применения к кадру (сначала смаз движения, зерно — последним).
+ * Все эффекты, кроме SMOOTH_SLOWMO, — шейдеры на GPU, одни и те же в превью и экспорте.
+ */
+enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) {
+    MOTION_BLUR(
+        "Смаз движения", "Как RSMB: смазывает кадр при тряске, зуме и движении ключей",
+        listOf(FxSpec("amount", "Сила", 0f, 200f, 100f, "%"), FxSpec("quality", "Качество", 4f, 32f, 16f))
+    ),
+    ZOOM_BLUR(
+        "Радиальное размытие", "Смаз от центра к краям — для ударов и переходов",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 40f, "%"))
+    ),
+    BLUR(
+        "Размытие", "Мягкое размытие всего кадра",
+        listOf(FxSpec("radius", "Радиус", 0f, 100f, 30f))
+    ),
+    GLOW(
+        "Свечение", "Как Glow в AE: светлые места светятся",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 200f, 80f, "%"),
+            FxSpec("radius", "Радиус", 1f, 100f, 35f),
+            FxSpec("threshold", "Порог", 0f, 100f, 60f, "%"),
+        )
+    ),
+    RGB_SPLIT(
+        "RGB-сдвиг", "Каналы цвета разъезжаются — глитч",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 30f), FxSpec("angle", "Угол", 0f, 360f, 0f, "°"))
+    ),
+    FLASH(
+        "Вспышка", "Кадр заливается белым — ставьте ключи на бит",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 80f, "%"))
+    ),
+    GRAIN(
+        "Зерно", "Плёночное зерно",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 35f, "%"), FxSpec("size", "Размер", 1f, 4f, 1.5f))
+    ),
+    SMOOTH_SLOWMO(
+        "Плавное замедление", "Как Twixtor: при замедлении дорисовывает промежуточные кадры (в экспорте)",
+        listOf(FxSpec("blend", "Плавность", 0f, 100f, 100f, "%"))
+    );
+
+    /** Шейдерный ли эффект (SMOOTH_SLOWMO работает иначе — через дорисовку кадров в экспорте). */
+    val isShader: Boolean get() = this != SMOOTH_SLOWMO
+}
+
+/** Эффект на клипе. */
+data class ClipEffect(
+    val id: Long = Fx.nextId(),
+    val type: FxType,
+    val params: Map<String, FxParam> = type.specs.associate { it.id to FxParam(it.default) },
+    val enabled: Boolean = true,
+) {
+    /** Значение параметра в момент clipMs (с учётом ключей и плавности). */
+    fun valueAt(id: String, clipMs: Long): Float {
+        val p = params[id] ?: return type.specs.firstOrNull { it.id == id }?.default ?: 0f
+        return Fx.eval(p, clipMs)
+    }
+
+    /** Все параметры в момент clipMs. */
+    fun valuesAt(clipMs: Long): Map<String, Float> = type.specs.associate { it.id to valueAt(it.id, clipMs) }
+
+    val hasKeys: Boolean get() = params.values.any { it.keys.isNotEmpty() }
+}
+
+/** Чистые функции над эффектами. */
+object Fx {
+    private val ids = AtomicLong(System.currentTimeMillis())
+    fun nextId(): Long = ids.incrementAndGet()
+
+    /** Допуск, в пределах которого ключ считается «под плейхедом». */
+    const val NEAR_MS = 80L
+
+    fun eval(p: FxParam, t: Long): Float {
+        val k = p.keys
+        if (k.isEmpty()) return p.value
+        if (t <= k.first().timeMs) return k.first().v
+        if (t >= k.last().timeMs) return k.last().v
+        val i = k.indexOfLast { it.timeMs <= t }
+        val a = k[i]
+        val b = k[i + 1]
+        val f = (t - a.timeMs).toFloat() / (b.timeMs - a.timeMs).coerceAtLeast(1L)
+        return a.v + (b.v - a.v) * a.easing.apply(f)
+    }
+
+    fun keyNear(p: FxParam, t: Long): Int =
+        p.keys.indices.minByOrNull { kotlin.math.abs(p.keys[it].timeMs - t) }
+            ?.takeIf { kotlin.math.abs(p.keys[it].timeMs - t) <= NEAR_MS } ?: -1
+
+    /**
+     * Правка ползунка в момент t. Как в Alight Motion: если у параметра есть ключи,
+     * правка пишет (или обновляет) ключ под плейхедом, иначе меняет постоянное значение.
+     */
+    fun setValue(e: ClipEffect, id: String, t: Long, v: Float): ClipEffect {
+        val p = e.params[id] ?: FxParam(v)
+        val np = if (p.keys.isEmpty()) p.copy(value = v) else upsert(p, t, v)
+        return e.copy(params = e.params + (id to np))
+    }
+
+    /** Ставит ключ под плейхедом (с текущим значением) или убирает его, если он уже есть. */
+    fun toggleKey(e: ClipEffect, id: String, t: Long): ClipEffect {
+        val p = e.params[id] ?: FxParam(e.valueAt(id, t))
+        val i = keyNear(p, t)
+        val np = if (i >= 0) {
+            val rest = p.keys.filterIndexed { j, _ -> j != i }
+            // Последний ключ убран — значение остаётся тем, что было в этот момент.
+            if (rest.isEmpty()) FxParam(eval(p, t)) else p.copy(keys = rest)
+        } else upsert(p, t, eval(p, t))
+        return e.copy(params = e.params + (id to np))
+    }
+
+    private fun upsert(p: FxParam, t: Long, v: Float): FxParam {
+        val i = keyNear(p, t)
+        val keys = if (i >= 0) p.keys.toMutableList().also { it[i] = it[i].copy(v = v) }
+        else p.keys + FxKey(t, v, p.keys.lastOrNull { it.timeMs < t }?.easing ?: Easing.DEFAULT)
+        return p.copy(keys = keys.sortedBy { it.timeMs })
+    }
+
+    /** Сдвиг всех ключей всех эффектов (обрезка начала клипа). Ключи вне [0, maxMs] отрезаются. */
+    fun shift(list: List<ClipEffect>, deltaMs: Long, maxMs: Long): List<ClipEffect> =
+        if (deltaMs == 0L) list else list.map { e ->
+            e.copy(params = e.params.mapValues { (_, p) ->
+                if (p.keys.isEmpty()) p
+                else {
+                    val moved = p.keys.map { it.copy(timeMs = it.timeMs + deltaMs) }.filter { it.timeMs in 0..maxMs }
+                    if (moved.isEmpty()) FxParam(eval(p, -deltaMs)) else p.copy(keys = moved)
+                }
+            })
+        }
+
+    /**
+     * Кусок [fromMs, toMs] при разрезе клипа: ключи внутри + значения на краях, чтобы анимация
+     * не «прыгнула»; время сдвигается так, что fromMs становится 0.
+     */
+    fun slice(list: List<ClipEffect>, fromMs: Long, toMs: Long): List<ClipEffect> = list.map { e ->
+        e.copy(id = nextId(), params = e.params.mapValues { (_, p) ->
+            if (p.keys.isEmpty()) p
+            else {
+                val inside = p.keys.filter { it.timeMs in fromMs..toMs }.toMutableList()
+                val ease = { t: Long -> p.keys.lastOrNull { it.timeMs < t }?.easing ?: Easing.DEFAULT }
+                if (inside.none { it.timeMs == fromMs }) inside.add(FxKey(fromMs, eval(p, fromMs), ease(fromMs)))
+                if (inside.none { it.timeMs == toMs }) inside.add(FxKey(toMs, eval(p, toMs), ease(toMs)))
+                p.copy(keys = inside.sortedBy { it.timeMs }.map { it.copy(timeMs = it.timeMs - fromMs) })
+            }
+        })
+    }
+}

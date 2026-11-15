@@ -1,5 +1,8 @@
 package com.vibecut.app.ui
 
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Close
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -112,7 +115,16 @@ import com.vibecut.app.model.Clip
 import com.vibecut.app.model.Music
 import com.vibecut.app.model.SpeedCurve
 import com.vibecut.app.model.GradeLut
-import com.vibecut.app.export.previewGradeEffects
+import com.vibecut.app.export.FxGlEffect
+import com.vibecut.app.export.LiveGrade
+import com.vibecut.app.export.LiveGradeEffect
+import com.vibecut.app.export.liveGradeOf
+import com.vibecut.app.export.fxFrameAt
+import com.vibecut.app.export.FxFrame
+import com.vibecut.app.model.FxType
+import java.util.concurrent.atomic.AtomicReference
+import androidx.compose.runtime.SideEffect
+import java.util.concurrent.atomic.AtomicInteger
 import com.vibecut.app.model.ColorGrade
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -178,6 +190,8 @@ fun EditorScreen(
     // То же для панелей ключевых кадров и тряски: какая открыта и дорожка до открытия.
     var animPanel by remember { mutableStateOf<String?>(null) }
     var animBefore by remember { mutableStateOf<List<Clip>?>(null) }
+    // Тряску открыли из «Эффектов» — по «Готово» возвращаемся туда же.
+    var shakeFromFx by remember { mutableStateOf(false) }
     // Текстовые слои проекта и выбранный слой.
     var texts by remember { mutableStateOf(project.texts) }
     // Цветокор всего ролика; «До / После» временно выключает его только в превью.
@@ -186,6 +200,8 @@ fun EditorScreen(
     var scopeMode by remember { mutableStateOf(ScopeMode.WAVEFORM) }
     var selectedText by remember { mutableStateOf<Long?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+    // Полный экран: только видео и кнопка Play — чтобы хорошо рассмотреть результат.
+    var fullscreen by remember { mutableStateOf(false) }
     var exportState by remember { mutableStateOf<Exporter.State?>(null) }
     var analyzing by remember { mutableStateOf<Float?>(null) }
     var askWatermark by remember { mutableStateOf(false) }
@@ -219,7 +235,20 @@ fun EditorScreen(
     // ---- Плееры: видео главный, музыка подстраивается под него ----
     // Эффекты цвета передаём ДО запуска плеера и никогда не пустыми: иначе ExoPlayer не создаёт
     // конвейер обработки кадров, и цветокор в превью не включается (проверено на эмуляторе).
-    val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewGradeEffects(project.grade)) } }
+    // Эффекты превью ставятся в плеер ОДИН раз и читают текущие значения на каждом кадре:
+    // перезапуск плеера ради нового цвета давал задержку Play и мигание чёрным.
+    val fxState = remember { AtomicReference(PreviewFx(emptyList(), listOf(0L), emptyList())) }
+    // Какой клип сейчас играет — подсказка, если один файл лежит на дорожке несколько раз.
+    val itemHint = remember { AtomicInteger(0) }
+    val liveGrade = remember { AtomicReference(LiveGrade(0, null, 0f)) }
+    val player = remember {
+        ExoPlayer.Builder(context).build().apply {
+            setVideoEffects(buildList {
+                FxType.entries.filter { it.isShader }.forEach { t -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) }) }
+                add(LiveGradeEffect { liveGrade.get() })
+            })
+        }
+    }
     val musicPlayer = remember { ExoPlayer.Builder(context).build() }
     val exporter = remember { Exporter(context) }
     DisposableEffect(Unit) {
@@ -292,6 +321,7 @@ fun EditorScreen(
                 val idx = player.currentMediaItemIndex
                 val clip = currentClips.getOrNull(idx)
                 val src = player.currentPosition
+                itemHint.set(idx)
                 position = currentStarts.getOrElse(idx) { 0L } + (clip?.outOffsetAt(src) ?: src)
                 // Кривая скорости в превью: подстраиваем скорость плеера на ходу.
                 val sp = clip?.speedAtSrc(src) ?: 1f
@@ -376,22 +406,29 @@ fun EditorScreen(
     // а плеер перезапускаем один раз — когда панель закрыли или нажали Play. Перезапуск на каждую правку
     // давал мигание чёрным и задержку, и было не видно, что меняется.
     val gradeLive = animPanel == "grade" && !playing
-    var gradeApplied by remember { mutableStateOf(project.grade to false) }
-    LaunchedEffect(grade, gradeBypass, gradeLive) {
-        if (gradeLive || gradeApplied == (grade to gradeBypass)) return@LaunchedEffect
-        delay(250)
-        val fx = withContext(Dispatchers.Default) { previewGradeEffects(if (gradeBypass) ColorGrade.NEUTRAL else grade) }
-        val wasPlaying = player.isPlaying
-        val idx = player.currentMediaItemIndex
+    /**
+     * На паузе плеер не рисует новых кадров — перерисовываем текущий переходом на ±1 мс: переход
+     * на ту же самую позицию плеер пропускал (проверено на эмуляторе), а кадр на 1 мс дальше — тот же.
+     */
+    var redrawFlip by remember { mutableStateOf(false) }
+    fun redrawPaused() {
+        if (player.isPlaying || player.mediaItemCount == 0) return
+        redrawFlip = !redrawFlip
         val pos = player.currentPosition
-        player.setVideoEffects(fx)
-        if (player.mediaItemCount > 0) {
-            player.stop()
-            player.prepare()
-            player.seekTo(idx, pos)
-            if (wasPlaying) player.play()
-        }
-        gradeApplied = grade to gradeBypass
+        player.seekTo(player.currentMediaItemIndex, if (redrawFlip) pos + 1 else (pos - 1).coerceAtLeast(0L))
+    }
+    var gradeVersion by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(grade, gradeBypass) {
+        delay(60)
+        val g = withContext(Dispatchers.Default) { liveGradeOf(if (gradeBypass) ColorGrade.NEUTRAL else grade, ++gradeVersion) }
+        liveGrade.set(g)
+        redrawPaused()
+    }
+    // Клипы, их эффекты и биты — для эффектов превью; правка на паузе сразу перерисовывает кадр.
+    SideEffect { fxState.set(PreviewFx(list, starts, beats)) }
+    LaunchedEffect(list.map { it.effects to it.keyframes }) {
+        delay(80)
+        redrawPaused()
     }
     // Scopes: маленький кадр под плейхедом, цвет к нему применяем той же таблицей.
     var scopeFrame by remember { mutableStateOf<Bitmap?>(null) }
@@ -488,10 +525,32 @@ fun EditorScreen(
         Unit
     }
 
+    /** Закрывает открытую панель так же, как её кнопка «Готово»: правки сохраняются одним шагом истории. */
+    fun closePanel() {
+        when {
+            selectedText != null -> selectedText = null
+            animPanel == "grade" -> { animPanel = null; gradeBypass = false }
+            animPanel == "shake" && shakeFromFx -> { animPanel = "fx"; shakeFromFx = false }
+            animPanel != null -> {
+                animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                animBefore = null; animPanel = null
+            }
+            speedBefore != null -> {
+                speedBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                speedBefore = null
+            }
+            trimming -> trimming = false
+            selected == SEL_MUSIC -> selected = -1
+        }
+    }
+    val panelOpen = selectedText != null || animPanel != null || speedBefore != null || trimming || selected == SEL_MUSIC
+    // Кнопка «Назад» телефона сначала выходит из полного экрана и закрывает панели, а не весь редактор.
+    BackHandler(enabled = fullscreen || panelOpen) { if (fullscreen) fullscreen = false else closePanel() }
+
     Box(Modifier.fillMaxSize().background(VC.Bg)) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             // Верхняя панель
-            Row(
+            if (!fullscreen) Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -513,7 +572,8 @@ fun EditorScreen(
 
             // Превью
             Box(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.weight(1f).fillMaxWidth()
+                    .padding(horizontal = if (fullscreen) 0.dp else 8.dp, vertical = if (fullscreen) 0.dp else 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (clips == null) {
@@ -561,9 +621,10 @@ fun EditorScreen(
                 }
             }
 
+            if (!fullscreen) {
             // Управление: Play строго по центру
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -585,7 +646,7 @@ fun EditorScreen(
                     Text(fmt(position), color = VC.Fg, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
                 Box(
-                    Modifier.padding(horizontal = 12.dp).size(52.dp).clip(CircleShape).background(VC.Lime)
+                    Modifier.padding(horizontal = 12.dp).size(48.dp).clip(CircleShape).background(VC.Lime)
                         .clickable(enabled = list.isNotEmpty()) {
                             if (player.isPlaying) player.pause()
                             else {
@@ -613,7 +674,7 @@ fun EditorScreen(
                             tint = if (kfHere) VC.Lime else VC.Fg
                         )
                     }
-                    IconButton(onClick = { toast = "Полный экран — скоро" }, Modifier.size(40.dp)) {
+                    IconButton(onClick = { fullscreen = true }, Modifier.size(40.dp)) {
                         Icon(Icons.Rounded.Fullscreen, "Полный экран", tint = VC.Fg)
                     }
                 }
@@ -625,7 +686,7 @@ fun EditorScreen(
                 onValueChange = { seekGlobal((it * total).toLong()) },
                 enabled = list.isNotEmpty(),
                 colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
-                modifier = Modifier.background(VC.Panel).padding(horizontal = 12.dp)
+                modifier = Modifier.background(VC.Panel).padding(horizontal = 12.dp).height(32.dp)
             )
 
             // Низ экрана постоянной высоты: таймлайн и инструменты, панели открываются ПОВЕРХ них.
@@ -633,7 +694,8 @@ fun EditorScreen(
             val sel = list.getOrNull(selected)
             val m = music
             val selText = texts.firstOrNull { it.id == selectedText }
-            val bottomH = (LocalConfiguration.current.screenHeightDp * 0.42f).dp.coerceIn(250.dp, 380.dp)
+            // Треть экрана: превью получает больше места, панели внутри прокручиваются.
+            val bottomH = (LocalConfiguration.current.screenHeightDp * 0.34f).dp.coerceIn(220.dp, 330.dp)
             Box(Modifier.fillMaxWidth().height(bottomH).background(VC.Panel)) {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.padding(vertical = 4.dp)) {
@@ -711,13 +773,19 @@ fun EditorScreen(
                                     selectedText = l.id
                                 }
                             }
-                            Tool(Icons.Rounded.AutoAwesome, "Эффекты", dim = true) { toast = "Эффекты — следующий этап" }
+                            Tool(Icons.Rounded.AutoAwesome, "Эффекты") {
+                                if (list.isNotEmpty()) {
+                                    player.pause()
+                                    selected = Track.indexAt(list, position)
+                                    animBefore = list; animPanel = "fx"
+                                }
+                            }
                         } else {
                             Tool(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Mute) { selected = -1 }
                             Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
                             Tool(Icons.Outlined.Diamond, "Кадры") { player.pause(); trimming = false; animBefore = list; animPanel = "keys" }
                             Tool(Icons.Rounded.Speed, "Скорость") { player.pause(); trimming = false; speedBefore = list }
-                            Tool(Icons.Rounded.Vibration, "Тряска") { trimming = false; animBefore = list; animPanel = "shake" }
+                            Tool(Icons.Rounded.AutoAwesome, "Эффекты") { player.pause(); trimming = false; animBefore = list; animPanel = "fx" }
                             Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
                             Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
                             Tool(Icons.Rounded.ContentCopy, "Дублировать") {
@@ -736,7 +804,7 @@ fun EditorScreen(
 
                 // Открытая панель закрывает таймлайн и инструменты, превью остаётся как было.
                 when {
-                    selText != null -> PanelHost(scroll = false) {
+                    selText != null -> PanelHost(scroll = false, onClose = { closePanel() }) {
                         TextPanel(
                             layer = selText,
                             projectMs = totalRaw,
@@ -745,7 +813,7 @@ fun EditorScreen(
                             onDone = { selectedText = null }
                         )
                     }
-                    sel != null && animPanel == "keys" -> PanelHost(scroll = true) {
+                    sel != null && animPanel == "keys" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         KeyframePanel(
                             keys = sel.keyframes,
                             clipLengthMs = sel.lengthMs,
@@ -758,7 +826,7 @@ fun EditorScreen(
                             }
                         )
                     }
-                    animPanel == "grade" -> PanelHost(scroll = false) {
+                    animPanel == "grade" -> PanelHost(scroll = false, onClose = { closePanel() }) {
                         GradePanel(
                             grade = grade,
                             onChange = { grade = it },
@@ -768,19 +836,30 @@ fun EditorScreen(
                             scopes = { ScopesView(scopeFrame, scopeLut, scopeMode, { scopeMode = it }) },
                         )
                     }
-                    sel != null && animPanel == "shake" -> PanelHost(scroll = true) {
+                    sel != null && animPanel == "shake" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         ShakePanel(
                             shake = sel.shake,
                             hasBeats = beats.isNotEmpty(),
                             onChange = { sh -> replaceClip(selected, sel.copy(shake = sh)) },
                             onDone = {
-                                animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
-                                animBefore = null; animPanel = null
                                 toast = sel.shake?.let { "Тряска: ${it.name}" } ?: "Без тряски"
+                                closePanel()
                             }
                         )
                     }
-                    sel != null && speedBefore != null -> PanelHost(scroll = true) {
+                    sel != null && animPanel == "fx" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        EffectsPanel(
+                            effects = sel.effects,
+                            clipLengthMs = sel.lengthMs,
+                            playheadMs = (position - starts[selected]).coerceIn(0L, sel.lengthMs),
+                            shakeName = sel.shake?.takeUnless { it.isOff }?.name,
+                            onOpenShake = { shakeFromFx = true; animPanel = "shake" },
+                            onChange = { fx -> replaceClip(selected, sel.copy(effects = fx)) },
+                            onSeek = { ms -> player.pause(); seekGlobal(starts[selected] + ms) },
+                            onDone = { closePanel() }
+                        )
+                    }
+                    sel != null && speedBefore != null -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         SpeedPanel(
                             clip = sel,
                             beatsInClip = beats.filter { it >= starts[selected] && it < starts[selected + 1] }
@@ -799,7 +878,7 @@ fun EditorScreen(
                             }
                         )
                     }
-                    sel != null && trimming -> PanelHost(scroll = true) {
+                    sel != null && trimming -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         TrimPanel(
                             clip = sel,
                             onDone = { s, e ->
@@ -810,7 +889,7 @@ fun EditorScreen(
                             onCancel = { trimming = false }
                         )
                     }
-                    selected == SEL_MUSIC && m != null -> PanelHost(scroll = true) {
+                    selected == SEL_MUSIC && m != null -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         MusicPanel(
                             music = m,
                             beatsInProject = beats.size,
@@ -829,6 +908,30 @@ fun EditorScreen(
                             onDelete = { music = null; selected = -1; toast = "Музыка убрана" },
                             onBack = { selected = -1 }
                         )
+                    }
+                }
+            }
+            }
+        }
+
+        if (fullscreen) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().systemBarsPadding()
+                    .background(Color.Black.copy(alpha = .45f)).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${fmt(position)} / ${fmt(total)}", color = VC.Fg, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier.size(52.dp).clip(CircleShape).background(VC.Lime).clickable {
+                        if (player.isPlaying) player.pause() else { if (position >= total - 50) seekGlobal(0); player.play() }
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Пауза" else "Воспроизвести", tint = VC.Ink, modifier = Modifier.size(28.dp))
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    IconButton(onClick = { fullscreen = false }, Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.FullscreenExit, "Выйти из полного экрана", tint = VC.Fg)
                     }
                 }
             }
@@ -1071,11 +1174,22 @@ private fun Timeline(
 
 /** Панель поверх таймлайна и инструментов; scroll — если у панели нет своей прокрутки. */
 @Composable
-private fun BoxScope.PanelHost(scroll: Boolean, content: @Composable () -> Unit) {
-    Box(
-        Modifier.matchParentSize().background(VC.Panel)
-            .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-    ) { content() }
+private fun BoxScope.PanelHost(scroll: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.matchParentSize().background(VC.Panel)) {
+        // Крестик у каждой панели: выйти можно всегда, даже если «Готово» уехало за край.
+        Row(Modifier.fillMaxWidth().height(30.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Box(Modifier.padding(start = 44.dp).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(VC.Line))
+            }
+            Box(Modifier.width(52.dp).height(30.dp).clickable { onClose() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Close, "Закрыть", tint = VC.Fg, modifier = Modifier.size(20.dp))
+            }
+        }
+        Box(
+            Modifier.fillMaxWidth().weight(1f)
+                .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+        ) { content() }
+    }
 }
 
 @Composable
@@ -1384,4 +1498,26 @@ private fun Tool(
         Icon(icon, label, tint = c)
         Text(label, color = c, fontSize = 11.sp, maxLines = 1)
     }
+}
+
+/** Что нужно эффектам превью: дорожка на момент последней перерисовки экрана. */
+private class PreviewFx(val clips: List<Clip>, val starts: List<Long>, val beats: List<Long>)
+
+/** Значения эффекта типа t для кадра превью с временем us (вызывается на GL-потоке). */
+private fun previewFx(st: PreviewFx, hint: Int, t: FxType, us: Long): FxFrame? {
+    // В превью время кадра — от начала ИСХОДНОГО файла (проверено на эмуляторе: начало куска 4652 мс +
+    // позиция 869 мс = кадр 5.52 с). Ищем клип, в чей кусок попадает кадр; при повторах — ближайший к играющему.
+    val srcMs = us / 1000
+    var best = -1
+    for (i in st.clips.indices) {
+        val c = st.clips[i]
+        if (c.effects.none { it.type == t && it.enabled }) continue
+        if (srcMs < c.startMs - 40 || srcMs > c.endMs + 40) continue
+        if (best < 0 || kotlin.math.abs(i - hint) < kotlin.math.abs(best - hint)) best = i
+    }
+    if (best < 0) return null
+    val c = st.clips[best]
+    val e = c.effects.first { it.type == t && it.enabled }
+    val clipMs = c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs))
+    return fxFrameAt(e, c, clipMs, st.starts.getOrElse(best) { 0L }, st.beats)
 }

@@ -22,6 +22,8 @@ data class Clip(
     val keyframes: List<Keyframe> = emptyList(),
     /** Тряска; null — без тряски. */
     val shake: Shake? = null,
+    /** Эффекты клипа (свечение, смаз движения…); порядок применения задаёт FxType. */
+    val effects: List<ClipEffect> = emptyList(),
 ) {
     /** Есть ли у клипа что-то, что двигает кадр. */
     val hasMotion: Boolean get() = keyframes.isNotEmpty() || (shake != null && !shake.isOff)
@@ -130,10 +132,14 @@ object Track {
         val u = (cut - c.startMs).toFloat() / c.sourceLengthMs
         // Ключевые кадры тоже делятся по точке разреза (в выходном времени клипа).
         val outCut = posMs - starts(clips)[i]
-        val a = c.copy(endMs = cut, speed = c.speed?.sub(0f, u), keyframes = Keyframes.slice(c.keyframes, 0, outCut))
+        val a = c.copy(
+            endMs = cut, speed = c.speed?.sub(0f, u), keyframes = Keyframes.slice(c.keyframes, 0, outCut),
+            effects = Fx.slice(c.effects, 0, outCut)
+        )
         val b = c.copy(
             id = Clip.nextId(), startMs = cut, speed = c.speed?.sub(u, 1f),
-            keyframes = Keyframes.slice(c.keyframes, outCut, c.lengthMs)
+            keyframes = Keyframes.slice(c.keyframes, outCut, c.lengthMs),
+            effects = Fx.slice(c.effects, outCut, c.lengthMs)
         )
         return clips.toMutableList().apply { set(i, a); add(i + 1, b) }
     }
@@ -148,7 +154,8 @@ object Track {
         val shift = c.lengthMs * (c.startMs - s) / c.sourceLengthMs.coerceAtLeast(1L)
         val keys = if (c.keyframes.isEmpty() || shift == 0L) c.keyframes
         else Keyframes.shift(c.keyframes, shift).filter { it.timeMs in 0..moved.lengthMs }
-        return clips.toMutableList().apply { set(index, moved.copy(keyframes = keys)) }
+        val fx = Fx.shift(c.effects, shift, moved.lengthMs)
+        return clips.toMutableList().apply { set(index, moved.copy(keyframes = keys, effects = fx)) }
     }
 
     /**
