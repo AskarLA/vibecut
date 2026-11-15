@@ -1,5 +1,7 @@
 package com.vibecut.app.ui
 
+import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -539,8 +541,10 @@ fun EditorScreen(
     }
     // Во время воспроизведения хватает ближайшего опорного кадра раз в 250 мс (только для scopes),
     // на паузе нужен ТОЧНЫЙ кадр: он лежит поверх превью и должен совпасть с картинкой плеера.
-    LaunchedEffect(animPanel == "grade", if (playing) position / 250 else position, clips, playing) {
+    LaunchedEffect(animPanel == "grade", clips, playing) {
         if (animPanel != "grade" || list.isEmpty()) return@LaunchedEffect
+        // Позицию слушаем здесь, а не ключом эффекта: ключ читал бы её при каждой перерисовке редактора.
+        snapshotFlow { if (playing) position / 250 else position }.collectLatest {
         delay(if (playing) 150 else 120)
         val at = position
         val i = Track.indexAt(list, at)
@@ -561,12 +565,13 @@ fun EditorScreen(
             } finally {
                 r.release()
             }
-        } ?: return@LaunchedEffect
+        } ?: return@collectLatest
         scopeFrame = if (big.width == 90) big
         else Bitmap.createScaledBitmap(big, 90, (90f * big.height / big.width).toInt().coerceAtLeast(1), true)
         if (exact) {
             gradeFrame = big
             gradeFrameAt = at
+        }
         }
     }
 
@@ -617,19 +622,20 @@ fun EditorScreen(
     // Жесты по превью пишут ключ под плейхедом выбранного клипа, пока открыта панель «Кадры».
     // Через rememberUpdatedState: обработчик жестов создаётся один раз и должен видеть свежий клип.
     val kfClip = list.getOrNull(selected)?.takeIf { animPanel == "keys" }
-    val kfOff = if (kfClip != null) (position - starts[selected]).coerceIn(0L, kfClip.lengthMs) else 0L
+    // Смещения считаются в момент жеста: чтение позиции здесь перерисовывало бы весь редактор 30 раз в секунду.
+    fun kfOff(): Long = if (kfClip != null) (position - starts[selected]).coerceIn(0L, kfClip.lengthMs) else 0L
     // Выбранный слой тоже двигается пальцами: без ключей — меняется его положение, с ключами — ключ под плейхедом.
     val layerSel = overlays.firstOrNull { it.id == selectedLayer }?.takeIf { animPanel == null || animPanel == "layerKeys" }
-    val layerMs = layerSel?.let { (position - it.atMs).coerceIn(0L, it.lengthMs) } ?: 0L
+    fun layerMs(): Long = layerSel?.let { (position - it.atMs).coerceIn(0L, it.lengthMs) } ?: 0L
     val gestureCurrent by rememberUpdatedState {
-        kfClip?.let { Keyframes.at(it.keyframes, kfOff) } ?: layerSel?.transformAt(layerMs) ?: Transform.IDENTITY
+        kfClip?.let { Keyframes.at(it.keyframes, kfOff()) } ?: layerSel?.transformAt(layerMs()) ?: Transform.IDENTITY
     }
     val gestureApply by rememberUpdatedState { t: Transform ->
-        if (kfClip != null) replaceClip(selected, kfClip.copy(keyframes = Keyframes.upsert(kfClip.keyframes, kfOff, t)))
+        if (kfClip != null) replaceClip(selected, kfClip.copy(keyframes = Keyframes.upsert(kfClip.keyframes, kfOff(), t)))
         else layerSel?.let { l ->
             overlays = overlays.map {
                 if (it.id != l.id) it
-                else if (l.keyframes.isEmpty()) l.copy(transform = t) else l.copy(keyframes = Keyframes.upsert(l.keyframes, layerMs, t))
+                else if (l.keyframes.isEmpty()) l.copy(transform = t) else l.copy(keyframes = Keyframes.upsert(l.keyframes, layerMs(), t))
             }
         }
         Unit
@@ -693,10 +699,14 @@ fun EditorScreen(
                 } else if (list.isEmpty()) {
                     Text("На дорожке нет клипов", color = VC.Mute)
                 } else {
-                    val ci = Track.indexAt(list, position)
-                    val ciMs = (position - starts[ci]).coerceAtLeast(0L)
                     // Движение клипа + движение перехода на стыке (та же математика, что в экспорте).
-                    val motion = list[ci].transformAt(ciMs, starts[ci], beats) + Transitions.frame(list, ci, ciMs).move
+                    // Считается в фазе отрисовки (graphicsLayer), поэтому каждый кадр не перестраивает экран.
+                    val motionNow = {
+                        val pos = position
+                        val ci = Track.indexAt(list, pos)
+                        val ciMs = (pos - starts[ci]).coerceAtLeast(0L)
+                        list[ci].transformAt(ciMs, starts[ci], beats) + Transitions.frame(list, ci, ciMs).move
+                    }
                     // Рамка 9:16 как у готового видео: всё, что вылезает за неё, обрезается так же, как в экспорте.
                     Box(
                         Modifier.aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
@@ -720,14 +730,16 @@ fun EditorScreen(
                         // Вписываем видео в рамку 9:16: шире рамки — по ширине, уже — по высоте.
                         val fit = if (ar >= 9f / 16f) Modifier.fillMaxWidth().aspectRatio(ar)
                         else Modifier.fillMaxHeight().aspectRatio(ar, matchHeightConstraintsFirst = true)
-                        Box(Modifier.fillMaxSize().onSizeChanged { previewSize = it }.previewTransform(motion), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxSize().onSizeChanged { previewSize = it }.previewTransformLive(motionNow), contentAlignment = Alignment.Center) {
                             AndroidView(
                                 factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
                                 modifier = fit
                             )
                             // Мгновенный цветокор поверх кадра плеера — только если кадр снят ровно здесь.
-                            if (gradeLive && gradeFrameAt == position) {
-                                key(gradeFrame) { GradedFrame(gradeFrame, if (gradeBypass) ColorGrade.NEUTRAL else grade, fit) }
+                            Part {
+                                if (gradeLive && gradeFrameAt == position) {
+                                    key(gradeFrame) { GradedFrame(gradeFrame, if (gradeBypass) ColorGrade.NEUTRAL else grade, fit) }
+                                }
                             }
                         }
                         // Растворение: продолжение уходящего клипа вторым плеером поверх основного.
@@ -741,7 +753,7 @@ fun EditorScreen(
                             val lEffects = remember(fxBroken) { if (fxBroken) emptyList() else listOf<androidx.media3.common.Effect>(LiveGradeEffect { liveGrade.get() }) }
                             LayerPreview(overlays, { position }, playing, lEffects, selectedLayer, Modifier.fillMaxSize())
                         }
-                        TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize())
+                        Part { TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize()) }
                     }
                 }
             }
@@ -848,7 +860,7 @@ fun EditorScreen(
                             starts = starts,
                             music = music,
                             beats = beats,
-                            position = position,
+                            positionMs = { position },
                             playing = playing,
                             selected = selected,
                             onClipTap = { i ->
@@ -1212,7 +1224,8 @@ private fun Timeline(
     starts: List<Long>,
     music: Music?,
     beats: List<Long>,
-    position: Long,
+    /** Позиция проекта; читается только там, где нужна, — таймлайн не перестраивается каждый кадр. */
+    positionMs: () -> Long,
     playing: Boolean,
     selected: Int,
     onClipTap: (Int) -> Unit,
@@ -1287,8 +1300,8 @@ private fun Timeline(
             snapshotFlow { scroll.value }.collect { v -> scrub((v / pxPerMs).toLong().coerceIn(0L, total)) }
         }
         // В остальное время таймлайн следует за плеером (воспроизведение, ползунок, смена масштаба).
-        LaunchedEffect(position, pxPerMs, userScroll) {
-            if (!userScroll) scroll.scrollTo((position * pxPerMs).toInt())
+        LaunchedEffect(pxPerMs, userScroll) {
+            if (!userScroll) snapshotFlow { positionMs() }.collect { scroll.scrollTo((it * pxPerMs).toInt()) }
         }
         Box(Modifier.horizontalScroll(scroll).padding(horizontal = maxWidth / 2)) {
             val width = dpPerMs * total.toFloat() + 60.dp
@@ -1306,7 +1319,9 @@ private fun Timeline(
                         if (t % step == 0L) {
                             drawLine(VC.Mute, Offset(x, size.height - 7.dp.toPx()), Offset(x, size.height), 1.dp.toPx())
                             val label = if (step < 1000L) "%.1fс".format(t / 1000f) else "%d:%02d".format(t / 60000, t / 1000 % 60)
-                            drawText(rulerText, label, Offset(x + 2.dp.toPx(), 0f), style)
+                            // Подпись только если помещается: у края холста ширина для текста была бы
+                            // отрицательной, и Compose падал (IllegalArgumentException: maxWidth < minWidth).
+                            if (x + 40.dp.toPx() < size.width) drawText(rulerText, label, Offset(x + 2.dp.toPx(), 0f), style)
                         } else {
                             drawLine(VC.Line, Offset(x, size.height - 3.dp.toPx()), Offset(x, size.height), 1.dp.toPx())
                         }
@@ -1328,9 +1343,13 @@ private fun Timeline(
                 }
                 // Видео. У выбранного клипа края тянутся пальцем: внутрь — короче, наружу — длиннее,
                 // пока не кончится исходное видео (как в CapCut).
+                // Подсветка клипа под плейхедом меняется, только когда плейхед переходит на другой клип.
+                val activeIdx by remember(starts) {
+                    derivedStateOf { val p = positionMs(); starts.indices.firstOrNull { it + 1 < starts.size && p >= starts[it] && p < starts[it + 1] } ?: -1 }
+                }
                 Row(Modifier.height(52.dp)) {
                     clips.forEachIndexed { i, c ->
-                        val active = position >= starts[i] && position < starts[i + 1]
+                        val active = activeIdx == i
                         val isSel = selected == i
                         // Черновик краёв на время перетаскивания: дорожку меняем один раз, когда палец отпущен.
                         var draft by remember(c.id, c.startMs, c.endMs) { mutableStateOf(c.startMs to c.endMs) }
@@ -1875,3 +1894,7 @@ private fun ColumnScope.ColPart(content: @Composable ColumnScope.() -> Unit) = c
 
 @Composable
 private fun BoxScope.BoxPart(content: @Composable BoxScope.() -> Unit) = content()
+
+/** Маленький отдельный кусок экрана: чтение позиции внутри перестраивает только его. */
+@Composable
+private fun Part(content: @Composable () -> Unit) = content()

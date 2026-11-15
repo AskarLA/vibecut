@@ -197,3 +197,13 @@ fun Modifier.previewTransform(t: Transform): Modifier = graphicsLayer {
     scaleY = t.scale
     rotationZ = t.rotation
 }
+
+/** То же, но положение читается в фазе отрисовки: смена кадра не перестраивает экран, только перерисовывает слой. */
+fun Modifier.previewTransformLive(t: () -> Transform): Modifier = graphicsLayer {
+    val v = t()
+    translationX = v.x * size.width
+    translationY = v.y * size.height
+    scaleX = v.scale
+    scaleY = v.scale
+    rotationZ = v.rotation
+}
