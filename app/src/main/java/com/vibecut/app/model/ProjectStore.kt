@@ -180,7 +180,7 @@ class ProjectStore(context: Context) {
     // ---------- JSON: запись ----------
 
     private fun projectToJson(p: Project, updatedAt: Long) = JSONObject().apply {
-        put("version", 1)
+        put("version", 2)
         put("id", p.id)
         put("name", p.name)
         put("createdAt", p.createdAt)
@@ -213,6 +213,13 @@ class ProjectStore(context: Context) {
                     put("y", k.t.y.toDouble())
                     put("scale", k.t.scale.toDouble())
                     put("rotation", k.t.rotation.toDouble())
+                    if (k.easing != Easing.DEFAULT) put("easing", JSONObject().apply {
+                        put("name", k.easing.name)
+                        put("x1", k.easing.x1.toDouble())
+                        put("y1", k.easing.y1.toDouble())
+                        put("x2", k.easing.x2.toDouble())
+                        put("y2", k.easing.y2.toDouble())
+                    })
                 })
             }
         })
@@ -277,6 +284,14 @@ class ProjectStore(context: Context) {
                         k.getDouble("scale").toFloat(),
                         k.getDouble("rotation").toFloat(),
                     ),
+                    k.optJSONObject("easing")?.let { e ->
+                        val name = e.optString("name")
+                        Easing.PRESETS.firstOrNull { it.name == name } ?: Easing(
+                            name.ifEmpty { Easing.CUSTOM },
+                            e.getDouble("x1").toFloat(), e.getDouble("y1").toFloat(),
+                            e.getDouble("x2").toFloat(), e.getDouble("y2").toFloat(),
+                        )
+                    } ?: Easing.DEFAULT,
                 )
             } ?: emptyList(),
             shake = o.optJSONObject("shake")?.let { s ->

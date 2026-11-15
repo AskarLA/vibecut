@@ -1,5 +1,12 @@
 package com.vibecut.app.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.key
+import com.vibecut.app.model.Transform
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -365,9 +372,13 @@ fun EditorScreen(
             player.seekTo(idx, pos)
         }
     }
+    // Пока открыт цветокор и видео на паузе, правки видны сразу на кадре GradedFrame (считается на CPU),
+    // а плеер перезапускаем один раз — когда панель закрыли или нажали Play. Перезапуск на каждую правку
+    // давал мигание чёрным и задержку, и было не видно, что меняется.
+    val gradeLive = animPanel == "grade" && !playing
     var gradeApplied by remember { mutableStateOf(project.grade to false) }
-    LaunchedEffect(grade, gradeBypass) {
-        if (gradeApplied == (grade to gradeBypass)) return@LaunchedEffect
+    LaunchedEffect(grade, gradeBypass, gradeLive) {
+        if (gradeLive || gradeApplied == (grade to gradeBypass)) return@LaunchedEffect
         delay(250)
         val fx = withContext(Dispatchers.Default) { previewGradeEffects(if (gradeBypass) ColorGrade.NEUTRAL else grade) }
         val wasPlaying = player.isPlaying
@@ -384,27 +395,42 @@ fun EditorScreen(
     }
     // Scopes: маленький кадр под плейхедом, цвет к нему применяем той же таблицей.
     var scopeFrame by remember { mutableStateOf<Bitmap?>(null) }
+    // Кадр для мгновенного цветокора (~360 px в ширину) и время проекта, на котором он снят.
+    var gradeFrame by remember { mutableStateOf<Bitmap?>(null) }
+    var gradeFrameAt by remember { mutableLongStateOf(-1L) }
     val scopeLut by produceState<GradeLut?>(null, grade, gradeBypass) {
         value = if (gradeBypass) null else withContext(Dispatchers.Default) { GradeLut(grade) }
     }
-    LaunchedEffect(animPanel == "grade", position / 250, clips) {
+    // Во время воспроизведения хватает ближайшего опорного кадра раз в 250 мс (только для scopes),
+    // на паузе нужен ТОЧНЫЙ кадр: он лежит поверх превью и должен совпасть с картинкой плеера.
+    LaunchedEffect(animPanel == "grade", if (playing) position / 250 else position, clips, playing) {
         if (animPanel != "grade" || list.isEmpty()) return@LaunchedEffect
-        delay(150)
-        val i = Track.indexAt(list, position)
+        delay(if (playing) 150 else 120)
+        val at = position
+        val i = Track.indexAt(list, at)
         val c = list[i]
-        val srcMs = c.startMs + c.srcOffsetAt(position - starts[i])
-        scopeFrame = withContext(Dispatchers.IO) {
+        val srcMs = c.startMs + c.srcOffsetAt(at - starts[i])
+        val exact = !playing
+        val big = withContext(Dispatchers.IO) {
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(context, c.uri)
-                r.getFrameAtTime(srcMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { f ->
-                    Bitmap.createScaledBitmap(f, 90, (90f * f.height / f.width).toInt().coerceAtLeast(1), true)
+                val opt = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                r.getFrameAtTime(srcMs * 1000, opt)?.let { f ->
+                    val w = if (exact) 360 else 90
+                    Bitmap.createScaledBitmap(f, w, (w.toFloat() * f.height / f.width).toInt().coerceAtLeast(1), true)
                 }
             } catch (e: Exception) {
                 null
             } finally {
                 r.release()
             }
+        } ?: return@LaunchedEffect
+        scopeFrame = if (big.width == 90) big
+        else Bitmap.createScaledBitmap(big, 90, (90f * big.height / big.width).toInt().coerceAtLeast(1), true)
+        if (exact) {
+            gradeFrame = big
+            gradeFrameAt = at
         }
     }
 
@@ -452,6 +478,16 @@ fun EditorScreen(
         if (isPro) runExport(watermark = false) else askWatermark = true
     }
 
+    // Жесты по превью пишут ключ под плейхедом выбранного клипа, пока открыта панель «Кадры».
+    // Через rememberUpdatedState: обработчик жестов создаётся один раз и должен видеть свежий клип.
+    val kfClip = list.getOrNull(selected)?.takeIf { animPanel == "keys" }
+    val kfOff = if (kfClip != null) (position - starts[selected]).coerceIn(0L, kfClip.lengthMs) else 0L
+    val gestureCurrent by rememberUpdatedState { kfClip?.let { Keyframes.at(it.keyframes, kfOff) } ?: Transform.IDENTITY }
+    val gestureApply by rememberUpdatedState { t: Transform ->
+        kfClip?.let { replaceClip(selected, it.copy(keyframes = Keyframes.upsert(it.keyframes, kfOff, t))) }
+        Unit
+    }
+
     Box(Modifier.fillMaxSize().background(VC.Bg)) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             // Верхняя панель
@@ -491,8 +527,13 @@ fun EditorScreen(
                     Box(
                         Modifier.aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
                             .clip(RoundedCornerShape(8.dp)).background(Color.Black)
-                            // Рамка меняет размер, когда открываются и закрываются панели. На паузе плеер
-                            // не рисует новых кадров, и картинка оставалась старого размера в углу — перерисовываем.
+                            .then(if (kfClip != null) Modifier.border(1.5.dp, VC.Lime, RoundedCornerShape(8.dp)) else Modifier)
+                            .transformGestures(
+                                enabled = kfClip != null,
+                                current = { gestureCurrent() },
+                                onGesture = { gestureApply(it) },
+                                onEnd = {}
+                            )
                     ) {
                         // TextureView, а не SurfaceView: при смене размера превью (панели открываются
                         // и закрываются) поверхность не пересоздаётся, кадр просто масштабируется.
@@ -510,6 +551,10 @@ fun EditorScreen(
                                 factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
                                 modifier = fit
                             )
+                            // Мгновенный цветокор поверх кадра плеера — только если кадр снят ровно здесь.
+                            if (gradeLive && gradeFrameAt == position) {
+                                key(gradeFrame) { GradedFrame(gradeFrame, if (gradeBypass) ColorGrade.NEUTRAL else grade, fit) }
+                            }
                         }
                         TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize())
                     }
@@ -574,181 +619,216 @@ fun EditorScreen(
                 }
             }
 
-            // Таймлайн
-            Column(Modifier.fillMaxWidth().background(VC.Panel).padding(vertical = 6.dp)) {
-                Slider(
-                    value = (position.toFloat() / total).coerceIn(0f, 1f),
-                    onValueChange = { seekGlobal((it * total).toLong()) },
-                    enabled = list.isNotEmpty(),
-                    colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
-                    modifier = Modifier.padding(horizontal = 12.dp)
-                )
-                Timeline(
-                    clips = list,
-                    starts = starts,
-                    music = music,
-                    beats = beats,
-                    position = position,
-                    playing = playing,
-                    selected = selected,
-                    onClipTap = { i ->
-                        if (speedBefore != null || animBefore != null) return@Timeline
-                        selectedText = null
-                        trimming = false
-                        selected = if (selected == i) -1 else i
-                        if (selected == i) seekGlobal(starts[i])
-                    },
-                    onMusicTap = {
-                        if (music == null) pickAudio.launch(arrayOf("audio/*"))
-                        else selected = if (selected == SEL_MUSIC) -1 else SEL_MUSIC
-                    },
-                    texts = texts,
-                    selectedText = selectedText,
-                    onTextTap = { id ->
-                        selected = -1
-                        selectedText = if (selectedText == id) null else id
-                    }
-                )
-            }
+            // Ползунок времени — всегда виден, даже под открытой панелью: по нему ставят плейхед для ключей.
+            Slider(
+                value = (position.toFloat() / total).coerceIn(0f, 1f),
+                onValueChange = { seekGlobal((it * total).toLong()) },
+                enabled = list.isNotEmpty(),
+                colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
+                modifier = Modifier.background(VC.Panel).padding(horizontal = 12.dp)
+            )
 
-            // Нижняя панель
+            // Низ экрана постоянной высоты: таймлайн и инструменты, панели открываются ПОВЕРХ них.
+            // Так превью никогда не меняет размер — раньше панели сжимали его и картинка «отъезжала».
             val sel = list.getOrNull(selected)
             val m = music
             val selText = texts.firstOrNull { it.id == selectedText }
-            when {
-                selText != null -> TextPanel(
-                    layer = selText,
-                    projectMs = totalRaw,
-                    onChange = { l -> texts = texts.map { if (it.id == l.id) TextLayers.clamp(l, totalRaw) else it } },
-                    onDelete = { texts = texts.filterNot { it.id == selText.id }; selectedText = null; toast = "Текст удалён" },
-                    onDone = { selectedText = null }
-                )
-                sel != null && animPanel == "keys" -> {
-                    val off = (position - starts[selected]).coerceIn(0L, sel.lengthMs)
-                    KeyframePanel(
-                        transform = Keyframes.at(sel.keyframes, off),
-                        hasKeyframeHere = Keyframes.indexNear(sel.keyframes, off) >= 0,
-                        keyframeCount = sel.keyframes.size,
-                        // Как в Alight Motion: правка значения сразу пишет кадр под плейхедом.
-                        onChange = { t -> replaceClip(selected, sel.copy(keyframes = Keyframes.upsert(sel.keyframes, off, t))) },
-                        onToggleKeyframe = { toggleKeyframe(withHistory = false) },
-                        onReset = { replaceClip(selected, sel.copy(keyframes = emptyList())) },
-                        onDone = {
-                            animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
-                            animBefore = null; animPanel = null
-                        }
-                    )
-                }
-                animPanel == "grade" -> GradePanel(
-                    grade = grade,
-                    onChange = { grade = it },
-                    bypass = gradeBypass,
-                    onBypassChange = { gradeBypass = it },
-                    onDone = { animPanel = null; gradeBypass = false },
-                    scopes = { ScopesView(scopeFrame, scopeLut, scopeMode, { scopeMode = it }) },
-                )
-                sel != null && animPanel == "shake" -> ShakePanel(
-                    shake = sel.shake,
-                    hasBeats = beats.isNotEmpty(),
-                    onChange = { sh -> replaceClip(selected, sel.copy(shake = sh)) },
-                    onDone = {
-                        animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
-                        animBefore = null; animPanel = null
-                        toast = sel.shake?.let { "Тряска: ${it.name}" } ?: "Без тряски"
-                    }
-                )
-                sel != null && speedBefore != null -> SpeedPanel(
-                    clip = sel,
-                    beatsInClip = beats.filter { it >= starts[selected] && it < starts[selected + 1] }
-                        .map { sel.srcOffsetAt(it - starts[selected]) },
-                    onChange = { curve ->
-                        clips = list.toMutableList().also { it[selected] = sel.copy(speed = curve) }
-                    },
-                    onDone = {
-                        speedBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
-                        speedBefore = null
-                        toast = sel.speed?.let { "Скорость: ${it.name}" } ?: "Обычная скорость"
-                    },
-                    onCancel = {
-                        speedBefore?.let { clips = it }
-                        speedBefore = null
-                    }
-                )
-                sel != null && trimming -> TrimPanel(
-                    clip = sel,
-                    onDone = { s, e ->
-                        commit(Track.trim(list, selected, s, e))
-                        trimming = false
-                        toast = "Обрезано: ${fmtPrecise(e - s)}"
-                    },
-                    onCancel = { trimming = false }
-                )
-                selected == SEL_MUSIC && m != null -> MusicPanel(
-                    music = m,
-                    beatsInProject = beats.size,
-                    clipVolume = clipVolume,
-                    onMusic = { music = it },
-                    onClipVolume = { clipVolume = it },
-                    onCut = { every ->
-                        val (next, cuts) = Track.splitAtBeats(list, beats, every)
-                        if (cuts == 0) toast = "Биты слишком близко к краям клипов — резать нечего"
-                        else {
-                            commit(next)
-                            toast = "Нарезано по битам: +$cuts разрезов"
-                        }
-                    },
-                    onReplace = { pickAudio.launch(arrayOf("audio/*")) },
-                    onDelete = { music = null; selected = -1; toast = "Музыка убрана" },
-                    onBack = { selected = -1 }
-                )
-                else -> Row(
-                    Modifier.fillMaxWidth().background(VC.Panel).horizontalScroll(rememberScrollState()).padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (sel == null) {
-                        Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
-                        Tool(Icons.Rounded.Crop, "Правка") {
-                            if (list.isNotEmpty()) selected = Track.indexAt(list, position)
-                        }
-                        Tool(Icons.Rounded.MusicNote, "Аудио") {
-                            if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
-                        }
-                        Tool(Icons.Rounded.Speed, "Скорость") {
-                            if (list.isNotEmpty()) {
+            val bottomH = (LocalConfiguration.current.screenHeightDp * 0.42f).dp.coerceIn(250.dp, 380.dp)
+            Box(Modifier.fillMaxWidth().height(bottomH).background(VC.Panel)) {
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.padding(vertical = 4.dp)) {
+                        Timeline(
+                            clips = list,
+                            starts = starts,
+                            music = music,
+                            beats = beats,
+                            position = position,
+                            playing = playing,
+                            selected = selected,
+                            onClipTap = { i ->
+                                if (speedBefore != null || animBefore != null) return@Timeline
+                                selectedText = null
+                                trimming = false
+                                selected = if (selected == i) -1 else i
+                                if (selected == i) seekGlobal(starts[i])
+                            },
+                            onKeyTap = { ms -> player.pause(); seekGlobal(ms) },
+                            trimEnabled = speedBefore == null && animBefore == null && !trimming,
+                            onTrim = { i, s, e ->
                                 player.pause()
-                                selected = Track.indexAt(list, position)
-                                speedBefore = list
-                            }
-                        }
-                        Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); selected = -1; animPanel = "grade" }
-                        Tool(Icons.Rounded.TextFields, "Текст") {
-                            if (list.isNotEmpty()) {
-                                player.pause()
-                                val l = TextLayers.newAt(position, totalRaw)
-                                texts = texts + l
+                                val next = Track.trim(list, i, s, e)
+                                if (next != list) {
+                                    commit(next)
+                                    toast = "Длина клипа: ${fmtPrecise(next[i].lengthMs)}"
+                                }
+                            },
+                            onMusicTap = {
+                                if (music == null) pickAudio.launch(arrayOf("audio/*"))
+                                else selected = if (selected == SEL_MUSIC) -1 else SEL_MUSIC
+                            },
+                            texts = texts,
+                            selectedText = selectedText,
+                            onTextTap = { id ->
                                 selected = -1
-                                selectedText = l.id
+                                selectedText = if (selectedText == id) null else id
+                            }
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (sel == null) {
+                            Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
+                            Tool(Icons.Rounded.Crop, "Правка") {
+                                if (list.isNotEmpty()) selected = Track.indexAt(list, position)
+                            }
+                            Tool(Icons.Rounded.MusicNote, "Аудио") {
+                                if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
+                            }
+                            Tool(Icons.Outlined.Diamond, "Кадры") {
+                                if (list.isNotEmpty()) {
+                                    player.pause()
+                                    selected = Track.indexAt(list, position)
+                                    animBefore = list; animPanel = "keys"
+                                }
+                            }
+                            Tool(Icons.Rounded.Speed, "Скорость") {
+                                if (list.isNotEmpty()) {
+                                    player.pause()
+                                    selected = Track.indexAt(list, position)
+                                    speedBefore = list
+                                }
+                            }
+                            Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); selected = -1; animPanel = "grade" }
+                            Tool(Icons.Rounded.TextFields, "Текст") {
+                                if (list.isNotEmpty()) {
+                                    player.pause()
+                                    val l = TextLayers.newAt(position, totalRaw)
+                                    texts = texts + l
+                                    selected = -1
+                                    selectedText = l.id
+                                }
+                            }
+                            Tool(Icons.Rounded.AutoAwesome, "Эффекты", dim = true) { toast = "Эффекты — следующий этап" }
+                        } else {
+                            Tool(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Mute) { selected = -1 }
+                            Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
+                            Tool(Icons.Outlined.Diamond, "Кадры") { player.pause(); trimming = false; animBefore = list; animPanel = "keys" }
+                            Tool(Icons.Rounded.Speed, "Скорость") { player.pause(); trimming = false; speedBefore = list }
+                            Tool(Icons.Rounded.Vibration, "Тряска") { trimming = false; animBefore = list; animPanel = "shake" }
+                            Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
+                            Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
+                            Tool(Icons.Rounded.ContentCopy, "Дублировать") {
+                                commit(Track.duplicate(list, selected))
+                                selected += 1
+                                toast = "Клип продублирован"
+                            }
+                            Tool(Icons.Rounded.Delete, "Удалить", tint = Color(0xFFFF5C5C)) {
+                                commit(Track.delete(list, selected))
+                                selected = -1
+                                toast = "Клип удалён"
                             }
                         }
-                        Tool(Icons.Rounded.AutoAwesome, "Эффекты", dim = true) { toast = "Эффекты — следующий этап" }
-                    } else {
-                        Tool(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Mute) { selected = -1 }
-                        Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
-                        Tool(Icons.Rounded.Speed, "Скорость") { player.pause(); trimming = false; speedBefore = list }
-                        Tool(Icons.Outlined.Diamond, "Кадры") { player.pause(); trimming = false; animBefore = list; animPanel = "keys" }
-                        Tool(Icons.Rounded.Vibration, "Тряска") { trimming = false; animBefore = list; animPanel = "shake" }
-                        Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
-                        Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
-                        Tool(Icons.Rounded.ContentCopy, "Дублировать") {
-                            commit(Track.duplicate(list, selected))
-                            selected += 1
-                            toast = "Клип продублирован"
-                        }
-                        Tool(Icons.Rounded.Delete, "Удалить", tint = Color(0xFFFF5C5C)) {
-                            commit(Track.delete(list, selected))
-                            selected = -1
-                            toast = "Клип удалён"
-                        }
+                    }
+                }
+
+                // Открытая панель закрывает таймлайн и инструменты, превью остаётся как было.
+                when {
+                    selText != null -> PanelHost(scroll = false) {
+                        TextPanel(
+                            layer = selText,
+                            projectMs = totalRaw,
+                            onChange = { l -> texts = texts.map { if (it.id == l.id) TextLayers.clamp(l, totalRaw) else it } },
+                            onDelete = { texts = texts.filterNot { it.id == selText.id }; selectedText = null; toast = "Текст удалён" },
+                            onDone = { selectedText = null }
+                        )
+                    }
+                    sel != null && animPanel == "keys" -> PanelHost(scroll = true) {
+                        KeyframePanel(
+                            keys = sel.keyframes,
+                            clipLengthMs = sel.lengthMs,
+                            playheadMs = (position - starts[selected]).coerceIn(0L, sel.lengthMs),
+                            onKeysChange = { k -> replaceClip(selected, sel.copy(keyframes = k)) },
+                            onSeek = { ms -> player.pause(); seekGlobal(starts[selected] + ms) },
+                            onDone = {
+                                animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                                animBefore = null; animPanel = null
+                            }
+                        )
+                    }
+                    animPanel == "grade" -> PanelHost(scroll = false) {
+                        GradePanel(
+                            grade = grade,
+                            onChange = { grade = it },
+                            bypass = gradeBypass,
+                            onBypassChange = { gradeBypass = it },
+                            onDone = { animPanel = null; gradeBypass = false },
+                            scopes = { ScopesView(scopeFrame, scopeLut, scopeMode, { scopeMode = it }) },
+                        )
+                    }
+                    sel != null && animPanel == "shake" -> PanelHost(scroll = true) {
+                        ShakePanel(
+                            shake = sel.shake,
+                            hasBeats = beats.isNotEmpty(),
+                            onChange = { sh -> replaceClip(selected, sel.copy(shake = sh)) },
+                            onDone = {
+                                animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                                animBefore = null; animPanel = null
+                                toast = sel.shake?.let { "Тряска: ${it.name}" } ?: "Без тряски"
+                            }
+                        )
+                    }
+                    sel != null && speedBefore != null -> PanelHost(scroll = true) {
+                        SpeedPanel(
+                            clip = sel,
+                            beatsInClip = beats.filter { it >= starts[selected] && it < starts[selected + 1] }
+                                .map { sel.srcOffsetAt(it - starts[selected]) },
+                            onChange = { curve ->
+                                clips = list.toMutableList().also { it[selected] = sel.copy(speed = curve) }
+                            },
+                            onDone = {
+                                speedBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
+                                speedBefore = null
+                                toast = sel.speed?.let { "Скорость: ${it.name}" } ?: "Обычная скорость"
+                            },
+                            onCancel = {
+                                speedBefore?.let { clips = it }
+                                speedBefore = null
+                            }
+                        )
+                    }
+                    sel != null && trimming -> PanelHost(scroll = true) {
+                        TrimPanel(
+                            clip = sel,
+                            onDone = { s, e ->
+                                commit(Track.trim(list, selected, s, e))
+                                trimming = false
+                                toast = "Обрезано: ${fmtPrecise(e - s)}"
+                            },
+                            onCancel = { trimming = false }
+                        )
+                    }
+                    selected == SEL_MUSIC && m != null -> PanelHost(scroll = true) {
+                        MusicPanel(
+                            music = m,
+                            beatsInProject = beats.size,
+                            clipVolume = clipVolume,
+                            onMusic = { music = it },
+                            onClipVolume = { clipVolume = it },
+                            onCut = { every ->
+                                val (next, cuts) = Track.splitAtBeats(list, beats, every)
+                                if (cuts == 0) toast = "Биты слишком близко к краям клипов — резать нечего"
+                                else {
+                                    commit(next)
+                                    toast = "Нарезано по битам: +$cuts разрезов"
+                                }
+                            },
+                            onReplace = { pickAudio.launch(arrayOf("audio/*")) },
+                            onDelete = { music = null; selected = -1; toast = "Музыка убрана" },
+                            onBack = { selected = -1 }
+                        )
                     }
                 }
             }
@@ -811,6 +891,12 @@ private fun Timeline(
     playing: Boolean,
     selected: Int,
     onClipTap: (Int) -> Unit,
+    /** Тап по ромбику ключа: время проекта, мс. */
+    onKeyTap: (Long) -> Unit,
+    /** Можно ли тянуть края выбранного клипа. */
+    trimEnabled: Boolean,
+    /** Новые границы клипа в исходнике (мс), когда палец отпустил край. */
+    onTrim: (index: Int, startMs: Long, endMs: Long) -> Unit,
     onMusicTap: () -> Unit,
     texts: List<TextLayer>,
     selectedText: Long?,
@@ -819,6 +905,10 @@ private fun Timeline(
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     val total = Track.total(clips)
+    // Обработчики жестов живут дольше одной перерисовки — берём свежие колбэки.
+    val clipTap by rememberUpdatedState(onClipTap)
+    val keyTap by rememberUpdatedState(onKeyTap)
+    val trim by rememberUpdatedState(onTrim)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val viewportPx = with(density) { maxWidth.toPx() }
         val padPx = with(density) { 12.dp.toPx() }
@@ -836,25 +926,85 @@ private fun Timeline(
                         drawCircle(VC.Aud, radius = 2.5.dp.toPx(), center = Offset(b * pxPerMs, size.height / 2))
                     }
                 }
-                // Видео
+                // Видео. У выбранного клипа края тянутся пальцем: внутрь — короче, наружу — длиннее,
+                // пока не кончится исходное видео (как в CapCut).
                 Row(Modifier.height(52.dp)) {
                     clips.forEachIndexed { i, c ->
                         val active = position >= starts[i] && position < starts[i + 1]
                         val isSel = selected == i
-                        Box(
-                            Modifier.width(DP_PER_MS * c.lengthMs.toFloat()).fillMaxHeight().padding(end = 2.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(VC.Lime.copy(alpha = if (active) .85f else .45f))
-                                .then(if (isSel) Modifier.border(2.dp, VC.Fg, RoundedCornerShape(9.dp)) else Modifier)
-                                .clickable { onClipTap(i) }
-                                .padding(6.dp)
-                        ) {
-                            Text(
-                                "${i + 1} · ${fmtPrecise(c.lengthMs)}" + (c.speed?.let { " · ${it.name}" } ?: "") +
-                                    (if (c.keyframes.isNotEmpty()) " · ◆${c.keyframes.size}" else "") +
-                                    (c.shake?.takeUnless { it.isOff }?.let { " · тряска" } ?: ""), color = VC.Ink, fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Clip
-                            )
+                        // Черновик краёв на время перетаскивания: дорожку меняем один раз, когда палец отпущен.
+                        var draft by remember(c.id, c.startMs, c.endMs) { mutableStateOf(c.startMs to c.endMs) }
+                        val shown = if (draft == (c.startMs to c.endMs)) c else c.copy(startMs = draft.first, endMs = draft.second)
+                        // Сколько мс исходника приходится на мс таймлайна (с учётом кривой скорости).
+                        val srcPerOut = c.sourceLengthMs.toFloat() / c.lengthMs.coerceAtLeast(1L)
+                        Box(Modifier.width(DP_PER_MS * shown.lengthMs.toFloat()).fillMaxHeight().padding(end = 2.dp)) {
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(VC.Lime.copy(alpha = if (active) .85f else .45f))
+                                    .then(if (isSel) Modifier.border(2.dp, VC.Fg, RoundedCornerShape(9.dp)) else Modifier)
+                                    .pointerInput(c, starts[i]) {
+                                        detectTapGestures { p ->
+                                            // Тап рядом с ромбиком — к ключу, иначе выбор клипа.
+                                            val k = c.keyframes.minByOrNull { abs(it.timeMs * pxPerMs - p.x) }
+                                            if (k != null && abs(k.timeMs * pxPerMs - p.x) < 18.dp.toPx()) keyTap(starts[i] + k.timeMs)
+                                            else clipTap(i)
+                                        }
+                                    }
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    "${i + 1} · ${fmtPrecise(shown.lengthMs)}" + (c.speed?.let { " · ${it.name}" } ?: "") +
+                                        (c.shake?.takeUnless { it.isOff }?.let { " · тряска" } ?: ""), color = VC.Ink, fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Clip
+                                )
+                            }
+                            // Ромбики ключевых кадров внизу клипа — видно, где движение.
+                            if (c.keyframes.isNotEmpty()) {
+                                Canvas(Modifier.fillMaxSize()) {
+                                    val r = 5.dp.toPx()
+                                    val y = size.height - r - 4.dp.toPx()
+                                    c.keyframes.forEach { k ->
+                                        val x = (k.timeMs * pxPerMs).coerceIn(r, size.width - r)
+                                        val d = Path().apply {
+                                            moveTo(x, y - r); lineTo(x + r, y); lineTo(x, y + r); lineTo(x - r, y); close()
+                                        }
+                                        drawPath(d, VC.Ink)
+                                        drawPath(d, Color.White, style = Stroke(1.dp.toPx()))
+                                    }
+                                }
+                            }
+                            if (isSel && trimEnabled) {
+                                for (left in listOf(true, false)) {
+                                    Box(
+                                        Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
+                                            .width(28.dp).fillMaxHeight()
+                                            .pointerInput(c, left) {
+                                                var base = draft
+                                                var dx = 0f
+                                                detectHorizontalDragGestures(
+                                                    onDragStart = { base = draft; dx = 0f },
+                                                    onDragEnd = { if (draft != (c.startMs to c.endMs)) trim(i, draft.first, draft.second) },
+                                                    onDragCancel = { draft = c.startMs to c.endMs },
+                                                ) { ch, d ->
+                                                    ch.consume()
+                                                    dx += d
+                                                    val dSrc = (dx / pxPerMs * srcPerOut).toLong()
+                                                    draft = if (left) (base.first + dSrc).coerceIn(0L, base.second - Clip.MIN_MS) to base.second
+                                                    else base.first to (base.second + dSrc).coerceIn(base.first + Clip.MIN_MS, c.sourceMs)
+                                                }
+                                            },
+                                        contentAlignment = if (left) Alignment.CenterStart else Alignment.CenterEnd
+                                    ) {
+                                        Box(
+                                            Modifier.width(12.dp).fillMaxHeight()
+                                                .clip(RoundedCornerShape(if (left) 9.dp else 0.dp, if (left) 0.dp else 9.dp, if (left) 0.dp else 9.dp, if (left) 9.dp else 0.dp))
+                                                .background(VC.Fg),
+                                            contentAlignment = Alignment.Center
+                                        ) { Box(Modifier.width(2.dp).height(16.dp).background(VC.Ink)) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -917,6 +1067,15 @@ private fun Timeline(
             )
         }
     }
+}
+
+/** Панель поверх таймлайна и инструментов; scroll — если у панели нет своей прокрутки. */
+@Composable
+private fun BoxScope.PanelHost(scroll: Boolean, content: @Composable () -> Unit) {
+    Box(
+        Modifier.matchParentSize().background(VC.Panel)
+            .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+    ) { content() }
 }
 
 @Composable

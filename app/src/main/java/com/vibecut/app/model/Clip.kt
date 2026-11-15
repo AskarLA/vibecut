@@ -142,7 +142,13 @@ object Track {
         val c = clips[index]
         val s = startMs.coerceIn(0L, c.sourceMs - Clip.MIN_MS)
         val e = endMs.coerceIn(s + Clip.MIN_MS, c.sourceMs)
-        return clips.toMutableList().apply { set(index, c.copy(startMs = s, endMs = e)) }
+        // Ключи привязаны к началу клипа: сдвигаем их на столько, на сколько сдвинулось начало,
+        // чтобы движение осталось на тех же кадрах видео. Кадры, ушедшие за края, отрезаем.
+        val moved = c.copy(startMs = s, endMs = e)
+        val shift = c.lengthMs * (c.startMs - s) / c.sourceLengthMs.coerceAtLeast(1L)
+        val keys = if (c.keyframes.isEmpty() || shift == 0L) c.keyframes
+        else Keyframes.shift(c.keyframes, shift).filter { it.timeMs in 0..moved.lengthMs }
+        return clips.toMutableList().apply { set(index, moved.copy(keyframes = keys)) }
     }
 
     /**
