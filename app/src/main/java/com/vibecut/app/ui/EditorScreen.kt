@@ -1,5 +1,11 @@
 package com.vibecut.app.ui
 
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.media3.common.PlaybackException
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Close
 import androidx.activity.compose.BackHandler
@@ -241,14 +247,18 @@ fun EditorScreen(
     // Какой клип сейчас играет — подсказка, если один файл лежит на дорожке несколько раз.
     val itemHint = remember { AtomicInteger(0) }
     val liveGrade = remember { AtomicReference(LiveGrade(0, null, 0f)) }
-    val player = remember {
-        ExoPlayer.Builder(context).build().apply {
-            setVideoEffects(buildList {
-                FxType.entries.filter { it.isShader }.forEach { t -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) }) }
-                add(LiveGradeEffect { liveGrade.get() })
-            })
-        }
+    // Если GPU телефона не справился с эффектами превью — играем видео без них (экспорт их всё равно делает).
+    var fxBroken by remember { mutableStateOf(false) }
+    // Когда в последний раз перезапускали плеер после ошибки.
+    var lastRetry by remember { mutableLongStateOf(0L) }
+    // В плеере стоят только те эффекты, что есть в проекте: каждый лишний — ещё один проход кадра
+    // по GPU, а на видео 4K/60 это заметно тормозит воспроизведение.
+    fun previewEffects(types: Set<FxType>): List<androidx.media3.common.Effect> = if (fxBroken) emptyList() else buildList {
+        FxType.entries.filter { it in types }.forEach { t -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) }) }
+        add(LiveGradeEffect { liveGrade.get() })
     }
+    var appliedFx by remember { mutableStateOf(project.clips.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()) }
+    val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewEffects(appliedFx)) } }
     val musicPlayer = remember { ExoPlayer.Builder(context).build() }
     val exporter = remember { Exporter(context) }
     DisposableEffect(Unit) {
@@ -269,6 +279,24 @@ fun EditorScreen(
 
             override fun onVideoSizeChanged(size: VideoSize) {
                 videoSize = size
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val fxError = error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+                if (fxError && !fxBroken) {
+                    // Шейдер эффекта не собрался на GPU этого телефона — играем без эффектов превью.
+                    fxBroken = true
+                    toast = "Эффекты в превью не работают на этом телефоне (${error.errorCodeName}). Видео играет без них, в экспорте они будут"
+                    player.setVideoEffects(emptyList())
+                } else {
+                    // Остальное (сбой декодера и т. п.) обычно разовое: пробуем снова с того же места,
+                    // чтобы видео не вставало насовсем. Не чаще раза в 3 с, чтобы не крутиться в цикле.
+                    val now = System.currentTimeMillis()
+                    if (now - lastRetry < 3000) { toast = "Видео не играет: ${error.errorCodeName}"; return }
+                    lastRetry = now
+                }
+                player.prepare()
             }
         }
         player.addListener(l)
@@ -424,6 +452,23 @@ fun EditorScreen(
         liveGrade.set(g)
         redrawPaused()
     }
+    // Набор видов эффектов поменялся (добавили новый вид или убрали последний) — ставим новый список
+    // в плеер. Это единственный случай, когда плеер перезапускается ради эффектов.
+    val usedFx = list.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()
+    LaunchedEffect(usedFx) {
+        if (usedFx == appliedFx || fxBroken) return@LaunchedEffect
+        appliedFx = usedFx
+        val wasPlaying = player.isPlaying
+        val idx = player.currentMediaItemIndex
+        val pos = player.currentPosition
+        player.setVideoEffects(previewEffects(usedFx))
+        if (player.mediaItemCount > 0) {
+            player.stop()
+            player.prepare()
+            player.seekTo(idx, pos)
+            if (wasPlaying) player.play()
+        }
+    }
     // Клипы, их эффекты и биты — для эффектов превью; правка на паузе сразу перерисовывает кадр.
     SideEffect { fxState.set(PreviewFx(list, starts, beats)) }
     LaunchedEffect(list.map { it.effects to it.keyframes }) {
@@ -570,6 +615,7 @@ fun EditorScreen(
                 ) { Text("Экспорт", color = VC.Ink, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
             }
 
+            ColPart {
             // Превью
             Box(
                 Modifier.weight(1f).fillMaxWidth()
@@ -621,7 +667,9 @@ fun EditorScreen(
                 }
             }
 
+            }
             if (!fullscreen) {
+            ColPart {
             // Управление: Play строго по центру
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
@@ -689,6 +737,8 @@ fun EditorScreen(
                 modifier = Modifier.background(VC.Panel).padding(horizontal = 12.dp).height(32.dp)
             )
 
+            }
+
             // Низ экрана постоянной высоты: таймлайн и инструменты, панели открываются ПОВЕРХ них.
             // Так превью никогда не меняет размер — раньше панели сжимали его и картинка «отъезжала».
             val sel = list.getOrNull(selected)
@@ -697,6 +747,7 @@ fun EditorScreen(
             // Треть экрана: превью получает больше места, панели внутри прокручиваются.
             val bottomH = (LocalConfiguration.current.screenHeightDp * 0.34f).dp.coerceIn(220.dp, 330.dp)
             Box(Modifier.fillMaxWidth().height(bottomH).background(VC.Panel)) {
+                BoxPart {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.padding(vertical = 4.dp)) {
                         Timeline(
@@ -802,6 +853,9 @@ fun EditorScreen(
                     }
                 }
 
+                }
+
+                BoxPart {
                 // Открытая панель закрывает таймлайн и инструменты, превью остаётся как было.
                 when {
                     selText != null -> PanelHost(scroll = false, onClose = { closePanel() }) {
@@ -910,10 +964,12 @@ fun EditorScreen(
                         )
                     }
                 }
+                }
             }
             }
         }
 
+        BoxPart {
         if (fullscreen) {
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().systemBarsPadding()
@@ -980,6 +1036,7 @@ fun EditorScreen(
                 onClose = { exportState = null }
             )
         }
+        }
     }
 }
 
@@ -1012,16 +1069,39 @@ private fun Timeline(
     val clipTap by rememberUpdatedState(onClipTap)
     val keyTap by rememberUpdatedState(onKeyTap)
     val trim by rememberUpdatedState(onTrim)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Масштаб двумя пальцами, как в CapCut: развести — клипы шире, свести — уже.
+    var zoom by remember { mutableFloatStateOf(1f) }
+    val dpPerMs = DP_PER_MS * zoom
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().pointerInput(Unit) {
+            // Ловим в проходе Initial и только когда пальцев два: один палец остаётся прокрутке,
+            // тапам по клипам и ручкам обрезки.
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                do {
+                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                    if (ev.changes.count { it.pressed } >= 2) {
+                        val z = ev.calculateZoom()
+                        if (z != 1f) zoom = (zoom * z).coerceIn(0.15f, 8f)
+                        ev.changes.forEach { it.consume() }
+                    }
+                } while (ev.changes.any { it.pressed })
+            }
+        }
+    ) {
         val viewportPx = with(density) { maxWidth.toPx() }
         val padPx = with(density) { 12.dp.toPx() }
-        val pxPerMs = with(density) { DP_PER_MS.toPx() }
+        val pxPerMs = with(density) { dpPerMs.toPx() }
+        // После смены масштаба плейхед остаётся по центру, а не уезжает за край.
+        LaunchedEffect(zoom) {
+            scroll.scrollTo((padPx + position * pxPerMs - viewportPx / 2).toInt().coerceAtLeast(0))
+        }
         // Во время воспроизведения держим плейхед в центре экрана.
         LaunchedEffect(position, playing) {
             if (playing) scroll.scrollTo((padPx + position * pxPerMs - viewportPx / 2).toInt().coerceAtLeast(0))
         }
         Box(Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp)) {
-            val width = DP_PER_MS * total.toFloat() + 60.dp
+            val width = dpPerMs * total.toFloat() + 60.dp
             Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // Метки битов над клипами
                 Canvas(Modifier.width(width).height(8.dp)) {
@@ -1040,7 +1120,7 @@ private fun Timeline(
                         val shown = if (draft == (c.startMs to c.endMs)) c else c.copy(startMs = draft.first, endMs = draft.second)
                         // Сколько мс исходника приходится на мс таймлайна (с учётом кривой скорости).
                         val srcPerOut = c.sourceLengthMs.toFloat() / c.lengthMs.coerceAtLeast(1L)
-                        Box(Modifier.width(DP_PER_MS * shown.lengthMs.toFloat()).fillMaxHeight().padding(end = 2.dp)) {
+                        Box(Modifier.width(dpPerMs * shown.lengthMs.toFloat()).fillMaxHeight().padding(end = 2.dp)) {
                             Box(
                                 Modifier.fillMaxSize()
                                     .clip(RoundedCornerShape(9.dp))
@@ -1127,7 +1207,7 @@ private fun Timeline(
                     val len = music.lengthIn(total)
                     val isSel = selected == SEL_MUSIC
                     Box(
-                        Modifier.width(DP_PER_MS * len.toFloat()).height(36.dp).clip(RoundedCornerShape(9.dp))
+                        Modifier.width(dpPerMs * len.toFloat()).height(36.dp).clip(RoundedCornerShape(9.dp))
                             .background(VC.Aud)
                             .then(if (isSel) Modifier.border(2.dp, VC.Fg, RoundedCornerShape(9.dp)) else Modifier)
                             .clickable { onMusicTap() }
@@ -1160,12 +1240,12 @@ private fun Timeline(
                     }
                 }
                 if (texts.isNotEmpty()) {
-                    TextTrackRow(texts, selectedText, DP_PER_MS, total, onTextTap)
+                    TextTrackRow(texts, selectedText, dpPerMs, total, onTextTap)
                 }
             }
             // Плейхед
             Box(
-                Modifier.offset(x = DP_PER_MS * position.toFloat() - 1.dp).width(2.dp)
+                Modifier.offset(x = dpPerMs * position.toFloat() - 1.dp).width(2.dp)
                     .height(if (texts.isEmpty()) 110.dp else 144.dp).background(VC.Lime)
             )
         }
@@ -1521,3 +1601,10 @@ private fun previewFx(st: PreviewFx, hint: Int, t: FxType, us: Long): FxFrame? {
     val clipMs = c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs))
     return fxFrameAt(e, c, clipMs, st.starts.getOrElse(best) { 0L }, st.beats)
 }
+
+/** Кусок экрана отдельным методом (не inline), чтобы EditorScreen не выходил за лимит компилятора ART. */
+@Composable
+private fun ColumnScope.ColPart(content: @Composable ColumnScope.() -> Unit) = content()
+
+@Composable
+private fun BoxScope.BoxPart(content: @Composable BoxScope.() -> Unit) = content()
