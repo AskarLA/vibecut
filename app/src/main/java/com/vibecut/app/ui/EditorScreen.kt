@@ -1,5 +1,10 @@
 package com.vibecut.app.ui
 
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.zIndex
+import com.vibecut.app.export.TransitionGlEffect
+import com.vibecut.app.model.TrFrame
+import com.vibecut.app.model.Transitions
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -198,6 +203,8 @@ fun EditorScreen(
     var animBefore by remember { mutableStateOf<List<Clip>?>(null) }
     // Тряску открыли из «Эффектов» — по «Готово» возвращаемся туда же.
     var shakeFromFx by remember { mutableStateOf(false) }
+    // Стык, у которого открыта панель перехода: индекс ЛЕВОГО клипа.
+    var trCut by remember { mutableIntStateOf(-1) }
     // Текстовые слои проекта и выбранный слой.
     var texts by remember { mutableStateOf(project.texts) }
     // Цветокор всего ролика; «До / После» временно выключает его только в превью.
@@ -253,12 +260,14 @@ fun EditorScreen(
     var lastRetry by remember { mutableLongStateOf(0L) }
     // В плеере стоят только те эффекты, что есть в проекте: каждый лишний — ещё один проход кадра
     // по GPU, а на видео 4K/60 это заметно тормозит воспроизведение.
-    fun previewEffects(types: Set<FxType>): List<androidx.media3.common.Effect> = if (fxBroken) emptyList() else buildList {
+    fun previewEffects(types: Set<FxType>, tr: Boolean): List<androidx.media3.common.Effect> = if (fxBroken) emptyList() else buildList {
         FxType.entries.filter { it in types }.forEach { t -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) }) }
+        if (tr) add(TransitionGlEffect { us -> previewTr(fxState.get(), itemHint.get(), us) })
         add(LiveGradeEffect { liveGrade.get() })
     }
     var appliedFx by remember { mutableStateOf(project.clips.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()) }
-    val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewEffects(appliedFx)) } }
+    var appliedTr by remember { mutableStateOf(Transitions.any(project.clips)) }
+    val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewEffects(appliedFx, appliedTr)) } }
     val musicPlayer = remember { ExoPlayer.Builder(context).build() }
     val exporter = remember { Exporter(context) }
     DisposableEffect(Unit) {
@@ -455,13 +464,15 @@ fun EditorScreen(
     // Набор видов эффектов поменялся (добавили новый вид или убрали последний) — ставим новый список
     // в плеер. Это единственный случай, когда плеер перезапускается ради эффектов.
     val usedFx = list.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()
-    LaunchedEffect(usedFx) {
-        if (usedFx == appliedFx || fxBroken) return@LaunchedEffect
+    val usedTr = Transitions.any(list)
+    LaunchedEffect(usedFx, usedTr) {
+        if ((usedFx == appliedFx && usedTr == appliedTr) || fxBroken) return@LaunchedEffect
         appliedFx = usedFx
+        appliedTr = usedTr
         val wasPlaying = player.isPlaying
         val idx = player.currentMediaItemIndex
         val pos = player.currentPosition
-        player.setVideoEffects(previewEffects(usedFx))
+        player.setVideoEffects(previewEffects(usedFx, usedTr))
         if (player.mediaItemCount > 0) {
             player.stop()
             player.prepare()
@@ -471,7 +482,7 @@ fun EditorScreen(
     }
     // Клипы, их эффекты и биты — для эффектов превью; правка на паузе сразу перерисовывает кадр.
     SideEffect { fxState.set(PreviewFx(list, starts, beats)) }
-    LaunchedEffect(list.map { it.effects to it.keyframes }) {
+    LaunchedEffect(list.map { Triple(it.effects, it.keyframes, it.transitionOut) }) {
         delay(80)
         redrawPaused()
     }
@@ -628,7 +639,9 @@ fun EditorScreen(
                     Text("На дорожке нет клипов", color = VC.Mute)
                 } else {
                     val ci = Track.indexAt(list, position)
-                    val motion = list[ci].transformAt((position - starts[ci]).coerceAtLeast(0L), starts[ci], beats)
+                    val ciMs = (position - starts[ci]).coerceAtLeast(0L)
+                    // Движение клипа + движение перехода на стыке (та же математика, что в экспорте).
+                    val motion = list[ci].transformAt(ciMs, starts[ci], beats) + Transitions.frame(list, ci, ciMs).move
                     // Рамка 9:16 как у готового видео: всё, что вылезает за неё, обрезается так же, как в экспорте.
                     Box(
                         Modifier.aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
@@ -766,6 +779,16 @@ fun EditorScreen(
                                 if (selected == i) seekGlobal(starts[i])
                             },
                             onKeyTap = { ms -> player.pause(); seekGlobal(ms) },
+                            selectedCut = if (animPanel == "tr") trCut else -1,
+                            onCutTap = { i ->
+                                if (speedBefore != null || (animBefore != null && animPanel != "tr")) return@Timeline
+                                player.pause()
+                                selected = -1; selectedText = null; trimming = false
+                                if (animPanel != "tr") animBefore = list
+                                trCut = i; animPanel = "tr"
+                                // Плейхед чуть до стыка: нажал Play — сразу видно переход.
+                                seekGlobal((starts[i + 1] - 700).coerceAtLeast(starts[i]))
+                            },
                             trimEnabled = speedBefore == null && animBefore == null && !trimming,
                             onTrim = { i, s, e ->
                                 player.pause()
@@ -858,6 +881,19 @@ fun EditorScreen(
                 BoxPart {
                 // Открытая панель закрывает таймлайн и инструменты, превью остаётся как было.
                 when {
+                    animPanel == "tr" && trCut in 0 until list.lastIndex -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        val i = trCut
+                        TransitionPanel(
+                            current = list[i].transitionOut,
+                            maxMs = minOf(list[i].lengthMs, list[i + 1].lengthMs),
+                            onChange = { t -> replaceClip(i, list[i].copy(transitionOut = t)) },
+                            onApplyToAll = { t ->
+                                clips = list.mapIndexed { j, c -> if (j < list.lastIndex) c.copy(transitionOut = t) else c }
+                                toast = if (t == null) "Переходы убраны" else "${t.type.title} — на всех стыках"
+                            },
+                            onDone = { closePanel() }
+                        )
+                    }
                     selText != null -> PanelHost(scroll = false, onClose = { closePanel() }) {
                         TextPanel(
                             layer = selText,
@@ -1053,6 +1089,10 @@ private fun Timeline(
     onClipTap: (Int) -> Unit,
     /** Тап по ромбику ключа: время проекта, мс. */
     onKeyTap: (Long) -> Unit,
+    /** Стык с открытой панелью перехода (индекс левого клипа) или -1. */
+    selectedCut: Int,
+    /** Нажали на кнопку стыка между клипами i и i+1. */
+    onCutTap: (Int) -> Unit,
     /** Можно ли тянуть края выбранного клипа. */
     trimEnabled: Boolean,
     /** Новые границы клипа в исходнике (мс), когда палец отпустил край. */
@@ -1185,6 +1225,30 @@ private fun Timeline(
                                                 .background(VC.Fg),
                                             contentAlignment = Alignment.Center
                                         ) { Box(Modifier.width(2.dp).height(16.dp).background(VC.Ink)) }
+                                    }
+                                }
+                            }
+                        }
+                        // Кнопка стыка: переход между этим клипом и следующим. Ширина 0 — клипы не сдвигаются,
+                        // кружок висит ровно на стыке поверх обоих клипов.
+                        if (i < clips.lastIndex) {
+                            val tr = c.transitionOut
+                            val on = selectedCut == i
+                            Box(Modifier.width(0.dp).fillMaxHeight().zIndex(2f), contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier.offset(x = (-1).dp).requiredSize(40.dp).clip(CircleShape).clickable { onCutTap(i) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        Modifier.size(26.dp).clip(CircleShape)
+                                            .background(if (tr != null || on) VC.Lime else VC.Panel)
+                                            .border(1.5.dp, if (on) VC.Fg else if (tr != null) VC.Lime else VC.Mute, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.SwapHoriz, if (tr != null) "Переход: ${tr.type.title}" else "Добавить переход",
+                                            tint = if (tr != null || on) VC.Ink else VC.Fg, modifier = Modifier.size(15.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1600,6 +1664,22 @@ private fun previewFx(st: PreviewFx, hint: Int, t: FxType, us: Long): FxFrame? {
     val e = c.effects.first { it.type == t && it.enabled }
     val clipMs = c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs))
     return fxFrameAt(e, c, clipMs, st.starts.getOrElse(best) { 0L }, st.beats)
+}
+
+/** Переход для кадра превью с временем us (GL-поток). */
+private fun previewTr(st: PreviewFx, hint: Int, us: Long): TrFrame? {
+    val srcMs = us / 1000
+    var best = -1
+    for (i in st.clips.indices) {
+        val c = st.clips[i]
+        if (c.transitionOut == null && st.clips.getOrNull(i - 1)?.transitionOut == null) continue
+        if (srcMs < c.startMs - 40 || srcMs > c.endMs + 40) continue
+        if (best < 0 || kotlin.math.abs(i - hint) < kotlin.math.abs(best - hint)) best = i
+    }
+    if (best < 0) return null
+    val c = st.clips[best]
+    val clipMs = c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs))
+    return Transitions.frame(st.clips, best, clipMs).takeUnless { it.shaderIdle }
 }
 
 /** Кусок экрана отдельным методом (не inline), чтобы EditorScreen не выходил за лимит компилятора ART. */

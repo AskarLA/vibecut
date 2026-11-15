@@ -217,6 +217,9 @@ class ProjectStore(context: Context) {
                 })
             }
         })
+        c.transitionOut?.let { t ->
+            put("transition", JSONObject().apply { put("type", t.type.name); put("ms", t.durationMs) })
+        }
         if (c.effects.isNotEmpty()) put("effects", JSONArray().also { a -> c.effects.forEach { a.put(effectToJson(it)) } })
         c.shake?.let { s ->
             put("shake", JSONObject().apply {
@@ -283,6 +286,11 @@ class ProjectStore(context: Context) {
                 )
             } ?: emptyList(),
             effects = o.optJSONArray("effects")?.objects()?.mapNotNull { effectFromJson(it) } ?: emptyList(),
+            // Неизвестный тип (файл из новой версии) — просто склейка.
+            transitionOut = o.optJSONObject("transition")?.let { t ->
+                TransitionType.entries.firstOrNull { it.name == t.optString("type") }
+                    ?.let { Transition(it, t.optLong("ms", Transition.DEFAULT_MS)) }
+            },
             shake = o.optJSONObject("shake")?.let { s ->
                 Shake(
                     name = s.getString("name"),

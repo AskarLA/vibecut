@@ -28,6 +28,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import com.vibecut.app.model.FxType
+import com.vibecut.app.model.Transitions
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.transformer.Composition
@@ -75,6 +76,7 @@ class Exporter(private val context: Context) {
         val items = clips.mapIndexed { i, c ->
             val videoEffects = buildList {
                 val clipMs = { us: Long -> (us / 1000 - starts[i]).coerceAtLeast(0L) }
+                val hasTr = c.transitionOut != null || clips.getOrNull(i - 1)?.transitionOut != null
                 // «Плавное замедление» первым: дорисованные кадры дальше проходят все эффекты по своему времени.
                 c.effects.firstOrNull { it.enabled && it.type == FxType.SMOOTH_SLOWMO }?.let { e ->
                     add(SmoothSlowMoEffect { us -> e.valueAt("blend", clipMs(us)) / 100f })
@@ -86,12 +88,18 @@ class Exporter(private val context: Context) {
                         add(FxGlEffect(type) { us -> fxFrameAt(e, c, clipMs(us), starts[i], beatsMs) })
                     }
                 }
+                // Шейдер перехода — после эффектов клипа, на том же исходном кадре, что и в превью.
+                if (hasTr) add(TransitionGlEffect { us -> Transitions.frame(clips, i, clipMs(us)).takeUnless { it.shaderIdle } })
                 // Вертикальный кадр 9:16; клипы другой формы вписываются с полями.
                 add(Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT))
                 // Ключевые кадры и тряска двигают уже готовый кадр 9:16 — как в превью.
                 // Media3 передаёт время от начала всего ролика (проверено MotionExportTest),
                 // поэтому вычитаем начало клипа, чтобы получить время внутри клипа.
-                if (c.hasMotion) add(transformEffect { us -> c.transformAt((us / 1000 - starts[i]).coerceAtLeast(0L), starts[i], beatsMs) })
+                // Движение клипа + движение перехода на стыке.
+                if (c.hasMotion || hasTr) add(transformEffect { us ->
+                    val ms = clipMs(us)
+                    c.transformAt(ms, starts[i], beatsMs) + Transitions.frame(clips, i, ms).move
+                })
                 // Водяной знак — после движения, чтобы он не трясся вместе с кадром.
                 // Цветокор после движения: виньетка остаётся по краям кадра, а не трясётся вместе с ним.
                 // Эффекты создаём на каждый клип — LUT держит свою GL-текстуру, делить один объект нельзя.

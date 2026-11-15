@@ -24,6 +24,8 @@ data class Clip(
     val shake: Shake? = null,
     /** Эффекты клипа (свечение, смаз движения…); порядок применения задаёт FxType. */
     val effects: List<ClipEffect> = emptyList(),
+    /** Переход на стыке со СЛЕДУЮЩИМ клипом; null — простая склейка. */
+    val transitionOut: Transition? = null,
 ) {
     /** Есть ли у клипа что-то, что двигает кадр. */
     val hasMotion: Boolean get() = keyframes.isNotEmpty() || (shake != null && !shake.isOff)
@@ -134,7 +136,9 @@ object Track {
         val outCut = posMs - starts(clips)[i]
         val a = c.copy(
             endMs = cut, speed = c.speed?.sub(0f, u), keyframes = Keyframes.slice(c.keyframes, 0, outCut),
-            effects = Fx.slice(c.effects, 0, outCut)
+            effects = Fx.slice(c.effects, 0, outCut),
+            // Новый стык внутри клипа — простая склейка; переход клипа остаётся на его конце.
+            transitionOut = null
         )
         val b = c.copy(
             id = Clip.nextId(), startMs = cut, speed = c.speed?.sub(u, 1f),
