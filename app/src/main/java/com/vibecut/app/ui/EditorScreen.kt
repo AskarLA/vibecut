@@ -73,6 +73,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.graphics.Path
@@ -341,12 +343,41 @@ fun EditorScreen(
 
     // ---- Цветокор в превью: те же эффекты Media3, что и в экспорте ----
     // Таблица цвета считается ~10–30 мс, поэтому ждём паузу в движении ползунка.
+    // ExoPlayer берёт эффекты, только когда включает видео: новый список на работающем плеере
+    // не применялся (проверено на эмуляторе). Поэтому после паузы в правках меняем список
+    // и перезапускаем плеер с той же позиции — кадр перерисовывается уже с новым цветом.
+    // Рамка превью меняет размер, когда открываются и закрываются панели. На паузе плеер не рисует
+    // новых кадров, и картинка оставалась старого размера в углу. Перерисовываем с задержкой:
+    // видеоповерхность получает новый размер позже, чем Compose.
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(previewSize) {
+        delay(300)
+        // Перемотки на то же место мало: конвейер эффектов отдаёт кадр старого размера.
+        // Перезапуск плеера с той же позиции заново настраивает вывод под новый размер (проверено на эмуляторе).
+        if (!player.isPlaying && player.mediaItemCount > 0) {
+            val idx = player.currentMediaItemIndex
+            val pos = player.currentPosition
+            player.stop()
+            player.prepare()
+            player.seekTo(idx, pos)
+        }
+    }
+    var gradeApplied by remember { mutableStateOf(project.grade to false) }
     LaunchedEffect(grade, gradeBypass) {
-        delay(120)
+        if (gradeApplied == (grade to gradeBypass)) return@LaunchedEffect
+        delay(250)
         val fx = withContext(Dispatchers.Default) { previewGradeEffects(if (gradeBypass) ColorGrade.NEUTRAL else grade) }
+        val wasPlaying = player.isPlaying
+        val idx = player.currentMediaItemIndex
+        val pos = player.currentPosition
         player.setVideoEffects(fx)
-        // На паузе новых кадров нет — просим плеер перерисовать текущий уже с новым цветом.
-        if (!player.isPlaying && player.mediaItemCount > 0) player.seekTo(player.currentMediaItemIndex, player.currentPosition)
+        if (player.mediaItemCount > 0) {
+            player.stop()
+            player.prepare()
+            player.seekTo(idx, pos)
+            if (wasPlaying) player.play()
+        }
+        gradeApplied = grade to gradeBypass
     }
     // Scopes: маленький кадр под плейхедом, цвет к нему применяем той же таблицей.
     var scopeFrame by remember { mutableStateOf<Bitmap?>(null) }
@@ -457,6 +488,9 @@ fun EditorScreen(
                     Box(
                         Modifier.aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
                             .clip(RoundedCornerShape(8.dp)).background(Color.Black)
+                            // Рамка меняет размер, когда открываются и закрываются панели. На паузе плеер
+                            // не рисует новых кадров, и картинка оставалась старого размера в углу — перерисовываем.
+                            .onSizeChanged { previewSize = it }
                     ) {
                         AndroidView(
                             factory = { ctx ->

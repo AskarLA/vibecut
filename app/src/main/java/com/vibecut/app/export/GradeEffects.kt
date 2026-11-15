@@ -78,7 +78,8 @@ private fun makeVignetteBitmap(strength: Float, side: Int = 256): Bitmap {
 /**
  * Эффекты для превью в ExoPlayer. В отличие от [gradeEffects] никогда не пустые:
  * без цветокора — крошечная нейтральная таблица 2×2×2, которая ничего не меняет.
- * Так конвейер эффектов в плеере создаётся сразу и потом принимает новые цвета на лету.
+ * ExoPlayer применяет эффекты, только когда включает видеодорожку, поэтому после замены
+ * списка редактор перезапускает плеер с той же позиции (см. EditorScreen).
  */
-fun previewGradeEffects(grade: ColorGrade): List<androidx.media3.common.Effect> =
+fun previewGradeEffects(grade: ColorGrade): List<Effect> =
     gradeEffects(grade).ifEmpty { listOf(SingleColorLut.createFromCube(GradeLut(ColorGrade.NEUTRAL).toCube(2))) }
