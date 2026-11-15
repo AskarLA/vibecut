@@ -29,6 +29,7 @@ import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import com.vibecut.app.model.FxType
 import com.vibecut.app.model.Transitions
+import com.vibecut.app.model.OverlayClip
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.transformer.Composition
@@ -68,6 +69,8 @@ class Exporter(private val context: Context) {
         texts: List<TextLayer> = emptyList(),
         grade: ColorGrade = ColorGrade.NEUTRAL,
         beatsMs: List<Long> = emptyList(),
+        /** Видео на слоях над основной дорожкой. */
+        layers: List<OverlayClip> = emptyList(),
         onState: (State) -> Unit,
     ) {
         val out = File(context.cacheDir, "vibecut_export_${System.currentTimeMillis()}.mp4")
@@ -104,28 +107,28 @@ class Exporter(private val context: Context) {
                 // Цветокор после движения: виньетка остаётся по краям кадра, а не трясётся вместе с ним.
                 // Эффекты создаём на каждый клип — LUT держит свою GL-текстуру, делить один объект нельзя.
                 addAll(gradeEffects(grade))
-                if (watermark) add(OverlayEffect(listOf(watermarkOverlay())))
             }
             EditedMediaItem.Builder(c.toMediaItem())
                 .setEffects(Effects(volumeProcessors(clipVolume), videoEffects))
                 .apply { c.speed?.let { setSpeed(speedProvider(c)) } }
                 .build()
         }
-        val sequences = mutableListOf(
-            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                .addItems(items)
-                .build()
-        )
+        val mainSeq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+            .addItems(items)
+            .build()
         val projectMs = clips.sumOf { it.lengthMs }
-        // Растворения — вторая видеодорожка СРАЗУ после основной (индекс 1): компоновщик кладёт её сверху
-        // с прозрачностью по времени. Продолжение уходящего клипа вписывается и окрашивается так же.
+        // Растворения и слои: порядок дорожек и компоновку решает composeVideo (у компоновщика Media3
+        // вход 0 рисуется СВЕРХУ, поэтому слои идут первыми, основная — последней; проверено LayerExportTest).
         val windows = Transitions.dissolveWindows(clips, starts, beatsMs)
-        dissolveSequence(windows, projectMs) { w ->
+        val dissolve = dissolveSequence(windows, projectMs) { w ->
             listOf(
                 Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT),
                 transformEffect { w.motion },
             ) + gradeEffects(grade)
-        }?.let { sequences += it }
+        }
+        val layerSeqs = layerSequences(layers, projectMs, grade, volume = { volumeProcessors(it.volume) })
+        val (videoSeqs, compositor) = composeVideo(mainSeq, dissolve, windows, layers, layerSeqs)
+        val sequences = videoSeqs.toMutableList()
         // Музыка — отдельная звуковая дорожка, Transformer смешивает её со звуком клипов.
         if (music != null && music.lengthIn(projectMs) > Clip.MIN_MS) {
             val m = EditedMediaItem.Builder(music.toMediaItem(projectMs))
@@ -136,8 +139,12 @@ class Exporter(private val context: Context) {
         }
         // Текст — эффект всего ролика: его время идёт по проекту, а не по клипу.
         val composition = Composition.Builder(sequences)
-            .apply { if (windows.isNotEmpty()) setVideoCompositorSettings(dissolveCompositorSettings(windows)) }
-            .apply { textOverlayEffect(texts)?.let { setEffects(Effects(emptyList(), listOf(it))) } }
+            .setVideoCompositorSettings(compositor)
+            // Текст и водяной знак — поверх всего ролика, после сложения слоёв: слой не закроет знак.
+            .apply {
+                val top = listOfNotNull(textOverlayEffect(texts), if (watermark) OverlayEffect(listOf(watermarkOverlay())) else null)
+                if (top.isNotEmpty()) setEffects(Effects(emptyList(), top))
+            }
             .build()
 
         val t = Transformer.Builder(context)

@@ -1,5 +1,13 @@
 package com.vibecut.app.ui
 
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.material.icons.rounded.Layers
+import com.vibecut.app.model.Layers
+import com.vibecut.app.model.OverlayClip
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.zIndex
 import com.vibecut.app.export.TransitionGlEffect
@@ -163,6 +171,15 @@ private fun fmt(ms: Long): String {
 
 private fun fmtPrecise(ms: Long): String = "%.1f с".format(ms / 1000f)
 
+/** Время с сотыми долями: 01:04.25 — для плейхеда и длины ролика. */
+private fun fmtMs(ms: Long): String {
+    val m = ms.coerceAtLeast(0)
+    return "%02d:%02d.%02d".format(m / 60000, m / 1000 % 60, m / 10 % 100)
+}
+
+/** Шаги шкалы времени (мс): берётся самый мелкий, при котором подписи не налезают друг на друга. */
+private val RULER_STEPS = longArrayOf(100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000)
+
 /** Масштаб таймлайна: 24 dp на секунду. */
 private val DP_PER_MS: Dp = 0.024.dp
 
@@ -212,9 +229,14 @@ fun EditorScreen(
     var gradeBypass by remember { mutableStateOf(false) }
     var scopeMode by remember { mutableStateOf(ScopeMode.WAVEFORM) }
     var selectedText by remember { mutableStateOf<Long?>(null) }
+    // Видео на слоях над основной дорожкой и выбранный слой.
+    var overlays by remember { mutableStateOf(project.overlays) }
+    var selectedLayer by remember { mutableStateOf<Long?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     // Полный экран: только видео и кнопка Play — чтобы хорошо рассмотреть результат.
     var fullscreen by remember { mutableStateOf(false) }
+    // Положение ползунка, пока его тянут пальцем (null — ползунок показывает позицию плеера).
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var exportState by remember { mutableStateOf<Exporter.State?>(null) }
     var analyzing by remember { mutableStateOf<Float?>(null) }
     var askWatermark by remember { mutableStateOf(false) }
@@ -239,10 +261,10 @@ fun EditorScreen(
     }
 
     // Автосохранение: через секунду после последней правки, чтобы не писать файл на каждый пиксель ползунка.
-    LaunchedEffect(clips, music, clipVolume, texts, grade) {
+    LaunchedEffect(clips, music, clipVolume, texts, grade, overlays) {
         val c = clips ?: return@LaunchedEffect
         delay(1000)
-        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade))
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
@@ -394,6 +416,24 @@ fun EditorScreen(
 
     // ---- Музыка: выбор файла и анализ ----
     // OpenDocument, а не GetContent: только он даёт постоянный доступ к файлу для сохранённых проектов.
+    // Видео на новый слой. OpenDocument — постоянный доступ к файлу для сохранённых проектов.
+    val pickLayer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        context.keepReadAccess(uri)
+        scope.launch {
+            val c = withContext(Dispatchers.IO) { Clip.load(context, uri) }
+            if (c == null) { toast = "Не удалось открыть видео"; return@launch }
+            val l = OverlayClip(uri = uri, sourceMs = c.sourceMs, atMs = position)
+            val next = Layers.add(overlays, l, position, Track.total(clips.orEmpty()))
+            if (next == null) toast = "Здесь уже ${OverlayClip.MAX_ROWS} слоя — сдвиньте плейхед"
+            else {
+                overlays = next
+                selected = -1; selectedText = null
+                selectedLayer = l.id
+                toast = "Слой добавлен — двигайте его пальцами на превью"
+            }
+        }
+    }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         context.keepReadAccess(uri)
@@ -463,6 +503,9 @@ fun EditorScreen(
     }
     // Набор видов эффектов поменялся (добавили новый вид или убрали последний) — ставим новый список
     // в плеер. Это единственный случай, когда плеер перезапускается ради эффектов.
+    LaunchedEffect(totalRaw) {
+        if (clips != null && totalRaw > 0) Layers.clampTo(overlays, totalRaw).let { if (it != overlays) overlays = it }
+    }
     val usedFx = list.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()
     val usedTr = Transitions.any(list)
     LaunchedEffect(usedFx, usedTr) {
@@ -561,7 +604,7 @@ fun EditorScreen(
 
     fun runExport(watermark: Boolean) {
         exportWatermark = watermark
-        exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade) { exportState = it }
+        exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays) { exportState = it }
     }
 
     /** У PRO экспорт сразу без знака; у бесплатных сначала выбор: PRO, реклама или со знаком. */
@@ -575,9 +618,20 @@ fun EditorScreen(
     // Через rememberUpdatedState: обработчик жестов создаётся один раз и должен видеть свежий клип.
     val kfClip = list.getOrNull(selected)?.takeIf { animPanel == "keys" }
     val kfOff = if (kfClip != null) (position - starts[selected]).coerceIn(0L, kfClip.lengthMs) else 0L
-    val gestureCurrent by rememberUpdatedState { kfClip?.let { Keyframes.at(it.keyframes, kfOff) } ?: Transform.IDENTITY }
+    // Выбранный слой тоже двигается пальцами: без ключей — меняется его положение, с ключами — ключ под плейхедом.
+    val layerSel = overlays.firstOrNull { it.id == selectedLayer }?.takeIf { animPanel == null || animPanel == "layerKeys" }
+    val layerMs = layerSel?.let { (position - it.atMs).coerceIn(0L, it.lengthMs) } ?: 0L
+    val gestureCurrent by rememberUpdatedState {
+        kfClip?.let { Keyframes.at(it.keyframes, kfOff) } ?: layerSel?.transformAt(layerMs) ?: Transform.IDENTITY
+    }
     val gestureApply by rememberUpdatedState { t: Transform ->
-        kfClip?.let { replaceClip(selected, it.copy(keyframes = Keyframes.upsert(it.keyframes, kfOff, t))) }
+        if (kfClip != null) replaceClip(selected, kfClip.copy(keyframes = Keyframes.upsert(kfClip.keyframes, kfOff, t)))
+        else layerSel?.let { l ->
+            overlays = overlays.map {
+                if (it.id != l.id) it
+                else if (l.keyframes.isEmpty()) l.copy(transform = t) else l.copy(keyframes = Keyframes.upsert(l.keyframes, layerMs, t))
+            }
+        }
         Unit
     }
 
@@ -597,9 +651,10 @@ fun EditorScreen(
             }
             trimming -> trimming = false
             selected == SEL_MUSIC -> selected = -1
+            selectedLayer != null -> selectedLayer = null
         }
     }
-    val panelOpen = selectedText != null || animPanel != null || speedBefore != null || trimming || selected == SEL_MUSIC
+    val panelOpen = selectedText != null || animPanel != null || speedBefore != null || trimming || selected == SEL_MUSIC || selectedLayer != null
     // Кнопка «Назад» телефона сначала выходит из полного экрана и закрывает панели, а не весь редактор.
     BackHandler(enabled = fullscreen || panelOpen) { if (fullscreen) fullscreen = false else closePanel() }
 
@@ -648,7 +703,7 @@ fun EditorScreen(
                             .clip(RoundedCornerShape(8.dp)).background(Color.Black)
                             .then(if (kfClip != null) Modifier.border(1.5.dp, VC.Lime, RoundedCornerShape(8.dp)) else Modifier)
                             .transformGestures(
-                                enabled = kfClip != null,
+                                enabled = kfClip != null || layerSel != null,
                                 current = { gestureCurrent() },
                                 onGesture = { gestureApply(it) },
                                 onEnd = {}
@@ -681,6 +736,11 @@ fun EditorScreen(
                             val dEffects = remember(fxBroken) { if (fxBroken) emptyList() else listOf<androidx.media3.common.Effect>(LiveGradeEffect { liveGrade.get() }) }
                             DissolvePreview(dWindows, { position }, playing, dEffects, fit, Modifier.fillMaxSize())
                         }
+                        // Слои видео поверх основного, снизу вверх; у плееров слоёв тот же живой цветокор.
+                        if (overlays.isNotEmpty()) {
+                            val lEffects = remember(fxBroken) { if (fxBroken) emptyList() else listOf<androidx.media3.common.Effect>(LiveGradeEffect { liveGrade.get() }) }
+                            LayerPreview(overlays, { position }, playing, lEffects, selectedLayer, Modifier.fillMaxSize())
+                        }
                         TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize())
                     }
                 }
@@ -710,7 +770,7 @@ fun EditorScreen(
                         modifier = Modifier.size(40.dp)
                     ) { Icon(Icons.AutoMirrored.Rounded.Redo, "Повторить", tint = if (redoStack.isNotEmpty()) VC.Fg else VC.Line) }
                     Spacer(Modifier.weight(1f))
-                    Text(fmt(position), color = VC.Fg, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(fmtMs(position), color = VC.Fg, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 }
                 Box(
                     Modifier.padding(horizontal = 12.dp).size(48.dp).clip(CircleShape).background(VC.Lime)
@@ -729,7 +789,7 @@ fun EditorScreen(
                     )
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmt(total), color = VC.Mute, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(fmtMs(totalRaw), color = VC.Mute, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                     Spacer(Modifier.weight(1f))
                     val kfHere = list.isNotEmpty() && Track.indexAt(list, position).let { i ->
                         Keyframes.indexNear(list[i].keyframes, position - starts[i]) >= 0
@@ -748,9 +808,21 @@ fun EditorScreen(
             }
 
             // Ползунок времени — всегда виден, даже под открытой панелью: по нему ставят плейхед для ключей.
+            // Перемотка с живым превью: пока палец на ползунке, плеер в «режиме перемотки» Media3 — не сбрасывает
+            // декодер на каждый шаг и успевает рисовать кадры (с эффектами). Раньше частые переходы давали чёрный экран.
             Slider(
-                value = (position.toFloat() / total).coerceIn(0f, 1f),
-                onValueChange = { seekGlobal((it * total).toLong()) },
+                value = scrubFraction ?: (position.toFloat() / total).coerceIn(0f, 1f),
+                onValueChange = {
+                    if (scrubFraction == null) { player.pause(); player.setScrubbingModeEnabled(true) }
+                    scrubFraction = it
+                    seekGlobal((it * total).toLong())
+                },
+                onValueChangeFinished = {
+                    // Палец отпущен — выходим из режима и встаём точно на кадр.
+                    player.setScrubbingModeEnabled(false)
+                    scrubFraction?.let { seekGlobal((it * total).toLong()) }
+                    scrubFraction = null
+                },
                 enabled = list.isNotEmpty(),
                 colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
                 modifier = Modifier.background(VC.Panel).padding(horizontal = 12.dp).height(32.dp)
@@ -763,12 +835,14 @@ fun EditorScreen(
             val sel = list.getOrNull(selected)
             val m = music
             val selText = texts.firstOrNull { it.id == selectedText }
+            val layerOpen = overlays.firstOrNull { it.id == selectedLayer }
             // Треть экрана: превью получает больше места, панели внутри прокручиваются.
             val bottomH = (LocalConfiguration.current.screenHeightDp * 0.34f).dp.coerceIn(220.dp, 330.dp)
             Box(Modifier.fillMaxWidth().height(bottomH).background(VC.Panel)) {
                 BoxPart {
                 Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.padding(vertical = 4.dp)) {
+                    // Дорожек может быть много (слои, музыка, текст) — таймлайн прокручивается по вертикали.
+                    Box(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
                         Timeline(
                             clips = list,
                             starts = starts,
@@ -780,6 +854,7 @@ fun EditorScreen(
                             onClipTap = { i ->
                                 if (speedBefore != null || animBefore != null) return@Timeline
                                 selectedText = null
+                                selectedLayer = null
                                 trimming = false
                                 selected = if (selected == i) -1 else i
                                 if (selected == i) seekGlobal(starts[i])
@@ -812,11 +887,29 @@ fun EditorScreen(
                             selectedText = selectedText,
                             onTextTap = { id ->
                                 selected = -1
+                                selectedLayer = null
                                 selectedText = if (selectedText == id) null else id
-                            }
+                            },
+                            layers = overlays,
+                            selectedLayer = selectedLayer,
+                            onLayerTap = { id ->
+                                if (speedBefore != null || animBefore != null) return@Timeline
+                                selected = -1; selectedText = null; trimming = false
+                                selectedLayer = if (selectedLayer == id) null else id
+                            },
+                            onLayerMove = { id, at, dRow ->
+                                // В таймлайне верхние дорожки выше: палец вниз — дорожка ниже.
+                                overlays.firstOrNull { it.id == id }?.let { l ->
+                                    overlays = Layers.move(overlays, id, at, (l.row - dRow).coerceIn(0, OverlayClip.MAX_ROWS - 1), totalRaw)
+                                }
+                            },
+                            onLayerTrim = { id, st, en -> overlays = Layers.trim(overlays, id, st, en) },
+                            scrubStart = { player.pause(); player.setScrubbingModeEnabled(true) },
+                            scrub = { ms -> seekGlobal(ms) },
+                            // Встаём точно на кадр под плейхедом; позицию ставим сразу, чтобы таймлайн не дёрнулся назад.
+                            scrubEnd = { ms -> player.setScrubbingModeEnabled(false); position = ms; seekGlobal(ms) },
                         )
                     }
-                    Spacer(Modifier.weight(1f))
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -825,6 +918,9 @@ fun EditorScreen(
                             Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
                             Tool(Icons.Rounded.Crop, "Правка") {
                                 if (list.isNotEmpty()) selected = Track.indexAt(list, position)
+                            }
+                            Tool(Icons.Rounded.Layers, "Слой") {
+                                if (list.isNotEmpty()) { player.pause(); pickLayer.launch(arrayOf("video/*")) }
                             }
                             Tool(Icons.Rounded.MusicNote, "Аудио") {
                                 if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
@@ -887,6 +983,33 @@ fun EditorScreen(
                 BoxPart {
                 // Открытая панель закрывает таймлайн и инструменты, превью остаётся как было.
                 when {
+                    animPanel == "layerKeys" && layerOpen != null -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        val l = layerOpen
+                        KeyframePanel(
+                            keys = l.keyframes,
+                            clipLengthMs = l.lengthMs,
+                            playheadMs = (position - l.atMs).coerceIn(0L, l.lengthMs),
+                            onKeysChange = { k ->
+                                // Первый ключ ставим с текущим положением слоя, а не «по центру».
+                                val fixed = if (l.keyframes.isEmpty() && k.size == 1 && k[0].t.isIdentity) listOf(k[0].copy(t = l.transform)) else k
+                                overlays = overlays.map { if (it.id == l.id) it.copy(keyframes = fixed) else it }
+                            },
+                            onSeek = { ms -> player.pause(); seekGlobal(l.atMs + ms) },
+                            onDone = { closePanel() }
+                        )
+                    }
+                    layerOpen != null && animPanel == null -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        val l = layerOpen
+                        LayerPanel(
+                            layer = l,
+                            onChange = { n -> overlays = overlays.map { if (it.id == n.id) n else it } },
+                            onKeyframes = { player.pause(); animPanel = "layerKeys" },
+                            onSplit = { Layers.split(overlays, l.id, position)?.let { overlays = it } ?: run { toast = "Поставьте плейхед внутрь слоя, не у края" } },
+                            onDuplicate = { Layers.duplicate(overlays, l.id, totalRaw)?.let { overlays = it } ?: run { toast = "Нет места для копии" } },
+                            onDelete = { overlays = Layers.delete(overlays, l.id); selectedLayer = null; toast = "Слой удалён" },
+                            onDone = { closePanel() }
+                        )
+                    }
                     animPanel == "tr" && trCut in 0 until list.lastIndex -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         val i = trCut
                         TransitionPanel(
@@ -1018,7 +1141,7 @@ fun EditorScreen(
                     .background(Color.Black.copy(alpha = .45f)).padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${fmt(position)} / ${fmt(total)}", color = VC.Fg, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text("${fmtMs(position)} / ${fmtMs(totalRaw)}", color = VC.Fg, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Box(
                     Modifier.size(52.dp).clip(CircleShape).background(VC.Lime).clickable {
                         if (player.isPlaying) player.pause() else { if (position >= total - 50) seekGlobal(0); player.play() }
@@ -1107,6 +1230,16 @@ private fun Timeline(
     texts: List<TextLayer>,
     selectedText: Long?,
     onTextTap: (Long) -> Unit,
+    layers: List<OverlayClip>,
+    selectedLayer: Long?,
+    onLayerTap: (Long) -> Unit,
+    /** Конец перетаскивания слоя: новое время и на сколько дорожек вниз сдвинул палец. */
+    onLayerMove: (id: Long, atMs: Long, rowDelta: Int) -> Unit,
+    onLayerTrim: (id: Long, startMs: Long, endMs: Long) -> Unit,
+    /** Перемотка пальцем по таймлайну: начало, новая позиция проекта, конец. */
+    scrubStart: () -> Unit,
+    scrub: (Long) -> Unit,
+    scrubEnd: (Long) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
@@ -1135,25 +1268,63 @@ private fun Timeline(
             }
         }
     ) {
-        val viewportPx = with(density) { maxWidth.toPx() }
-        val padPx = with(density) { 12.dp.toPx() }
         val pxPerMs = with(density) { dpPerMs.toPx() }
-        // После смены масштаба плейхед остаётся по центру, а не уезжает за край.
-        LaunchedEffect(zoom) {
-            scroll.scrollTo((padPx + position * pxPerMs - viewportPx / 2).toInt().coerceAtLeast(0))
+        // Как в CapCut: плейхед стоит по центру экрана, под ним едет таймлайн. Слева и справа поля
+        // в полэкрана, поэтому прокрутка = позиция × масштаб: начало и конец тоже встают под плейхед.
+        val dragged by scroll.interactionSource.collectIsDraggedAsState()
+        var userScroll by remember { mutableStateOf(false) }
+        LaunchedEffect(dragged, scroll.isScrollInProgress) {
+            if (dragged && !userScroll) { userScroll = true; scrubStart() }
+            // Палец отпущен и докрутка закончилась — конец перемотки.
+            if (!dragged && !scroll.isScrollInProgress && userScroll) {
+                userScroll = false
+                scrubEnd((scroll.value / pxPerMs).toLong().coerceIn(0L, total))
+            }
         }
-        // Во время воспроизведения держим плейхед в центре экрана.
-        LaunchedEffect(position, playing) {
-            if (playing) scroll.scrollTo((padPx + position * pxPerMs - viewportPx / 2).toInt().coerceAtLeast(0))
+        // Пока таймлайн тянут пальцем — перематываем превью под плейхед.
+        LaunchedEffect(userScroll, pxPerMs) {
+            if (!userScroll) return@LaunchedEffect
+            snapshotFlow { scroll.value }.collect { v -> scrub((v / pxPerMs).toLong().coerceIn(0L, total)) }
         }
-        Box(Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp)) {
+        // В остальное время таймлайн следует за плеером (воспроизведение, ползунок, смена масштаба).
+        LaunchedEffect(position, pxPerMs, userScroll) {
+            if (!userScroll) scroll.scrollTo((position * pxPerMs).toInt())
+        }
+        Box(Modifier.horizontalScroll(scroll).padding(horizontal = maxWidth / 2)) {
             val width = dpPerMs * total.toFloat() + 60.dp
             Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Шкала времени: крупные деления с подписью, между ними мелкие. Шаг зависит от масштаба.
+                val rulerText = rememberTextMeasurer()
+                Canvas(Modifier.width(width).height(18.dp)) {
+                    val minGap = 56.dp.toPx()
+                    val step = RULER_STEPS.firstOrNull { it * pxPerMs >= minGap } ?: RULER_STEPS.last()
+                    val minor = step / (if (step == 250L || step == 15000L) 5 else if (step % 5000L == 0L || step == 500L) 5 else 4)
+                    val style = TextStyle(color = VC.Mute, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    var t = 0L
+                    while (t <= total + step) {
+                        val x = t * pxPerMs
+                        if (t % step == 0L) {
+                            drawLine(VC.Mute, Offset(x, size.height - 7.dp.toPx()), Offset(x, size.height), 1.dp.toPx())
+                            val label = if (step < 1000L) "%.1fс".format(t / 1000f) else "%d:%02d".format(t / 60000, t / 1000 % 60)
+                            drawText(rulerText, label, Offset(x + 2.dp.toPx(), 0f), style)
+                        } else {
+                            drawLine(VC.Line, Offset(x, size.height - 3.dp.toPx()), Offset(x, size.height), 1.dp.toPx())
+                        }
+                        t += minor.coerceAtLeast(1L)
+                    }
+                }
                 // Метки битов над клипами
                 Canvas(Modifier.width(width).height(8.dp)) {
                     beats.forEach { b ->
                         drawCircle(VC.Aud, radius = 2.5.dp.toPx(), center = Offset(b * pxPerMs, size.height / 2))
                     }
+                }
+                // Слои над основной дорожкой: верхняя дорожка — сверху, как в настольных редакторах.
+                for (r in (Layers.rowCount(layers) - 1) downTo 0) {
+                    LayerTrackRow(
+                        layers = Layers.row(layers, r), dpPerMs = dpPerMs, totalMs = total, selectedId = selectedLayer,
+                        onSelect = onLayerTap, onMove = onLayerMove, onTrim = onLayerTrim
+                    )
                 }
                 // Видео. У выбранного клипа края тянутся пальцем: внутрь — короче, наружу — длиннее,
                 // пока не кончится исходное видео (как в CapCut).
@@ -1167,11 +1338,19 @@ private fun Timeline(
                         // Сколько мс исходника приходится на мс таймлайна (с учётом кривой скорости).
                         val srcPerOut = c.sourceLengthMs.toFloat() / c.lengthMs.coerceAtLeast(1L)
                         Box(Modifier.width(dpPerMs * shown.lengthMs.toFloat()).fillMaxHeight().padding(end = 2.dp)) {
+                            // Кадры-миниатюры клипа, как в настольных редакторах.
+                            Filmstrip(
+                                c.uri, shown.startMs, shown.endMs, dpPerMs * shown.lengthMs.toFloat() - 2.dp, 52.dp,
+                                Modifier.clip(RoundedCornerShape(9.dp))
+                            )
                             Box(
                                 Modifier.fillMaxSize()
                                     .clip(RoundedCornerShape(9.dp))
-                                    .background(VC.Lime.copy(alpha = if (active) .85f else .45f))
-                                    .then(if (isSel) Modifier.border(2.dp, VC.Fg, RoundedCornerShape(9.dp)) else Modifier)
+                                    .background(VC.Lime.copy(alpha = if (active) .22f else .08f))
+                                    .then(
+                                        if (isSel) Modifier.border(2.dp, VC.Fg, RoundedCornerShape(9.dp))
+                                        else Modifier.border(1.5.dp, VC.Lime.copy(alpha = if (active) .9f else .5f), RoundedCornerShape(9.dp))
+                                    )
                                     .pointerInput(c, starts[i]) {
                                         detectTapGestures { p ->
                                             // Тап рядом с ромбиком — к ключу, иначе выбор клипа.
@@ -1184,8 +1363,10 @@ private fun Timeline(
                             ) {
                                 Text(
                                     "${i + 1} · ${fmtPrecise(shown.lengthMs)}" + (c.speed?.let { " · ${it.name}" } ?: "") +
-                                        (c.shake?.takeUnless { it.isOff }?.let { " · тряска" } ?: ""), color = VC.Ink, fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Clip
+                                        (c.shake?.takeUnless { it.isOff }?.let { " · тряска" } ?: ""), color = VC.Fg, fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Clip,
+                                    // Подложка, чтобы подпись читалась поверх кадров.
+                                    modifier = Modifier.background(Color.Black.copy(alpha = .55f), RoundedCornerShape(5.dp)).padding(horizontal = 4.dp)
                                 )
                             }
                             // Ромбики ключевых кадров внизу клипа — видно, где движение.
@@ -1313,12 +1494,12 @@ private fun Timeline(
                     TextTrackRow(texts, selectedText, dpPerMs, total, onTextTap)
                 }
             }
-            // Плейхед
-            Box(
-                Modifier.offset(x = dpPerMs * position.toFloat() - 1.dp).width(2.dp)
-                    .height(if (texts.isEmpty()) 110.dp else 144.dp).background(VC.Lime)
-            )
         }
+        // Плейхед неподвижен по центру — двигается таймлайн.
+        Box(
+            Modifier.align(Alignment.TopCenter).width(2.dp)
+                .height((if (texts.isEmpty()) 134.dp else 168.dp) + 46.dp * Layers.rowCount(layers)).background(VC.Lime)
+        )
     }
 }
 

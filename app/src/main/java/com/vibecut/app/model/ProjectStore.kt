@@ -23,6 +23,8 @@ data class Project(
     val texts: List<TextLayer>,
     /** Цветокор всего ролика. */
     val grade: ColorGrade = ColorGrade.NEUTRAL,
+    /** Видео на слоях над основной дорожкой. */
+    val overlays: List<OverlayClip> = emptyList(),
 )
 
 /**
@@ -80,6 +82,8 @@ class ProjectStore(context: Context) {
                 texts = o.optJSONArray("texts")?.objects()?.map { textFromJson(it) } ?: emptyList(),
                 // Старые файлы без цветокора открываются без изменений цвета.
                 grade = o.optJSONObject("grade")?.let { gradeFromJson(it) } ?: ColorGrade.NEUTRAL,
+                // Старые файлы без слоёв — пустой список.
+                overlays = o.optJSONArray("overlays")?.objects()?.map { overlayFromJson(it) } ?: emptyList(),
             )
         } catch (e: Exception) {
             null
@@ -180,7 +184,7 @@ class ProjectStore(context: Context) {
     // ---------- JSON: запись ----------
 
     private fun projectToJson(p: Project, updatedAt: Long) = JSONObject().apply {
-        put("version", 3)
+        put("version", 4)
         put("id", p.id)
         put("name", p.name)
         put("createdAt", p.createdAt)
@@ -192,6 +196,59 @@ class ProjectStore(context: Context) {
         p.music?.let { put("music", musicToJson(it)) }
         put("texts", JSONArray().also { a -> p.texts.forEach { a.put(textToJson(it)) } })
         if (!p.grade.isNeutral) put("grade", gradeToJson(p.grade))
+        if (p.overlays.isNotEmpty()) put("overlays", JSONArray().also { a -> p.overlays.forEach { a.put(overlayToJson(it)) } })
+    }
+
+    private fun overlayToJson(c: OverlayClip) = JSONObject().apply {
+        put("uri", c.uri.toString())
+        put("sourceMs", c.sourceMs)
+        put("startMs", c.startMs)
+        put("endMs", c.endMs)
+        put("atMs", c.atMs)
+        if (c.row != 0) put("row", c.row)
+        if (c.transform != Transform.IDENTITY) put("transform", transformToJson(c.transform))
+        if (c.keyframes.isNotEmpty()) put("keyframes", JSONArray().also { a ->
+            c.keyframes.forEach { k ->
+                a.put(transformToJson(k.t).apply {
+                    put("timeMs", k.timeMs)
+                    if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
+                })
+            }
+        })
+        if (c.opacity != 1f) put("opacity", c.opacity.toDouble())
+        if (c.volume != 0f) put("volume", c.volume.toDouble())
+    }
+
+    private fun transformToJson(t: Transform) = JSONObject().apply {
+        put("x", t.x.toDouble()); put("y", t.y.toDouble())
+        put("scale", t.scale.toDouble()); put("rotation", t.rotation.toDouble())
+    }
+
+    private fun transformFromJson(o: JSONObject) = Transform(
+        o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(),
+        o.optDouble("scale", 1.0).toFloat(), o.optDouble("rotation", 0.0).toFloat(),
+    )
+
+    private fun overlayFromJson(o: JSONObject): OverlayClip {
+        val sourceMs = o.getLong("sourceMs")
+        return OverlayClip(
+            id = Clip.nextId(), // id живут только в сессии
+            uri = Uri.parse(o.getString("uri")),
+            sourceMs = sourceMs,
+            startMs = o.optLong("startMs", 0L),
+            endMs = o.optLong("endMs", sourceMs),
+            atMs = o.optLong("atMs", 0L),
+            row = o.optInt("row", 0).coerceIn(0, OverlayClip.MAX_ROWS - 1),
+            transform = o.optJSONObject("transform")?.let { transformFromJson(it) } ?: Transform.IDENTITY,
+            keyframes = o.optJSONArray("keyframes")?.objects()?.map { k ->
+                Keyframe(
+                    k.getLong("timeMs"), transformFromJson(k),
+                    k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
+                )
+            }?.sortedBy { it.timeMs } ?: emptyList(),
+            opacity = o.optDouble("opacity", 1.0).toFloat(),
+            volume = o.optDouble("volume", 0.0).toFloat(),
+        )
     }
 
     private fun clipToJson(c: Clip) = JSONObject().apply {

@@ -16,7 +16,8 @@ import com.vibecut.app.model.Transitions
 import kotlin.math.max
 
 // Растворения в экспорте: вторая видеодорожка с продолжением уходящего клипа поверх основной.
-// В Composition она должна идти ВТОРОЙ (индекс 1), основная — первой (индекс 0, она «нижняя»).
+// Без слоёв: в Composition она идёт ВТОРОЙ (индекс 1), основная — первой (индекс 0, рисуется поверх).
+// Со слоями порядок и альфа другие — см. composeVideo в LayerTrack.kt (там вход 0 тоже сверху).
 
 private const val MAIN_INPUT = 0
 private const val OUT_W = 1080
