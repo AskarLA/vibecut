@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Diamond
-import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -249,7 +247,7 @@ private fun EfParamRow(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    if (keyHere) Icons.Rounded.Diamond else Icons.Outlined.Diamond, null,
+                    if (keyHere) VcIcons.Rhombus else VcIcons.RhombusOutline, null,
                     tint = when { keyHere -> VC.Ink; animated -> VC.Lime; else -> VC.Mute },
                     modifier = Modifier.size(20.dp)
                 )

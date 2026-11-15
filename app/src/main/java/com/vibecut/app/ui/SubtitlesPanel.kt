@@ -1,0 +1,159 @@
+package com.vibecut.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vibecut.app.audio.Subtitles
+
+/** Состояние панели «Автосубтитры». */
+sealed interface SubtitlesUiState {
+    object NeedModel : SubtitlesUiState
+    data class Downloading(val p: Float) : SubtitlesUiState
+    object Ready : SubtitlesUiState
+    data class Working(val p: Float) : SubtitlesUiState
+    data class Result(val lines: List<Subtitles.SubLine>) : SubtitlesUiState
+    data class Failed(val message: String) : SubtitlesUiState
+}
+
+private val SbRed = Color(0xFFFF5252)
+
+/** Панель «Автосубтитры». Вертикальную прокрутку даёт родитель. */
+@Composable
+fun SubtitlesPanel(
+    state: SubtitlesUiState,
+    onDownload: () -> Unit,
+    onRecognize: () -> Unit,
+    onApply: (List<Subtitles.SubLine>) -> Unit,
+    onDone: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Автосубтитры", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime)
+                    .clickable { onDone() }.padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
+        }
+
+        when (state) {
+            SubtitlesUiState.NeedModel -> {
+                SbHint("Распознавание работает на телефоне, без интернета. Нужно один раз скачать языковую модель (~45 МБ)")
+                SbButton("Скачать модель", onDownload)
+            }
+            is SubtitlesUiState.Downloading -> SbProgress("Скачивание модели…", state.p)
+            SubtitlesUiState.Ready -> {
+                SbHint("Распознаем речь из клипов на дорожке. На длинном видео это займёт время")
+                SbButton("Распознать речь", onRecognize)
+            }
+            is SubtitlesUiState.Working -> SbProgress("Распознаём речь…", state.p)
+            is SubtitlesUiState.Result -> SbResult(state.lines, onApply)
+            is SubtitlesUiState.Failed -> {
+                Text(state.message, color = SbRed, fontSize = 13.sp, lineHeight = 18.sp)
+                SbButton("Повторить", onRecognize)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SbHint(text: String) {
+    Text(text, color = VC.Mute, fontSize = 12.sp, lineHeight = 17.sp)
+}
+
+@Composable
+private fun SbButton(title: String, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) { Text(title, color = VC.Ink, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+}
+
+@Composable
+private fun SbProgress(title: String, p: Float) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = VC.Fg, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text("${(p * 100).toInt().coerceIn(0, 100)}%", color = VC.Mute, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+    }
+    LinearProgressIndicator(
+        progress = { p.coerceIn(0f, 1f) },
+        color = VC.Lime, trackColor = VC.Line,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun SbResult(lines: List<Subtitles.SubLine>, onApply: (List<Subtitles.SubLine>) -> Unit) {
+    // Правим копию: исходный результат не меняется, пока не нажата кнопка.
+    val edited = remember(lines) { mutableStateListOf<Subtitles.SubLine>().apply { addAll(lines) } }
+
+    if (edited.isEmpty()) {
+        SbHint("Речь не найдена. Проверьте, что в клипах есть звук с голосом")
+        return
+    }
+    SbHint("Найдено фраз: ${edited.size}. Исправьте текст или удалите лишнее")
+
+    edited.forEachIndexed { i, line ->
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(VC.Card).padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${sbTime(line.startMs)}–${sbTime(line.endMs)}",
+                color = VC.Mute, fontSize = 11.sp, fontFamily = FontFamily.Monospace
+            )
+            Spacer(Modifier.width(10.dp))
+            BasicTextField(
+                value = line.text,
+                onValueChange = { edited[i] = line.copy(text = it) },
+                textStyle = TextStyle(color = VC.Fg, fontSize = 14.sp),
+                cursorBrush = SolidColor(VC.Lime),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).padding(vertical = 14.dp)
+            )
+            Box(
+                Modifier.heightIn(min = 48.dp).width(48.dp).clickable { edited.removeAt(i) },
+                contentAlignment = Alignment.Center
+            ) { Text("✕", color = SbRed, fontSize = 16.sp) }
+        }
+    }
+
+    SbButton("Добавить субтитры на видео") { onApply(edited.toList()) }
+}
+
+/** 75 300 мс → «1:15.3». */
+private fun sbTime(ms: Long): String {
+    val t = ms.coerceAtLeast(0L)
+    return "%d:%02d.%d".format(t / 60_000, t / 1000 % 60, t % 1000 / 100)
+}

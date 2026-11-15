@@ -76,6 +76,9 @@ dependencies {
     implementation(libs.media3.effect)
 
     // Подписка PRO и реклама за награду
+    // Распознавание речи на телефоне для автосубтитров (без серверов); модель скачивается при первом использовании.
+    implementation("com.alphacephei:vosk-android:0.3.47")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
     implementation(libs.billing.ktx)
     implementation(libs.play.services.ads)
 

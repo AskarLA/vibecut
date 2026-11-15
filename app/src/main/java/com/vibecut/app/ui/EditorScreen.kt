@@ -1,5 +1,12 @@
 package com.vibecut.app.ui
 
+import androidx.compose.material.icons.rounded.MonitorHeart
+import com.vibecut.app.util.Diagnostics
+import androidx.compose.material.icons.rounded.ClosedCaption
+import com.vibecut.app.audio.Subtitles
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import com.vibecut.app.model.TransitionType
+import com.vibecut.app.model.AutoEdit
 import androidx.compose.runtime.derivedStateOf
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.text.TextStyle
@@ -64,7 +71,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.outlined.Diamond
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
@@ -157,7 +163,6 @@ import com.vibecut.app.model.Keyframes
 import com.vibecut.app.model.TextLayer
 import com.vibecut.app.model.TextLayers
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Vibration
 import com.vibecut.app.model.Track
 import kotlinx.coroutines.Dispatchers
@@ -237,6 +242,7 @@ fun EditorScreen(
     var toast by remember { mutableStateOf<String?>(null) }
     // Полный экран: только видео и кнопка Play — чтобы хорошо рассмотреть результат.
     var fullscreen by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     // Положение ползунка, пока его тянут пальцем (null — ползунок показывает позицию плеера).
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var exportState by remember { mutableStateOf<Exporter.State?>(null) }
@@ -315,12 +321,13 @@ fun EditorScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                Diagnostics.log("Превью", "${error.errorCodeName}: ${error.cause?.message ?: error.message}", error)
                 val fxError = error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
                 if (fxError && !fxBroken) {
                     // Шейдер эффекта не собрался на GPU этого телефона — играем без эффектов превью.
                     fxBroken = true
-                    toast = "Эффекты в превью не работают на этом телефоне (${error.errorCodeName}). Видео играет без них, в экспорте они будут"
+                    toast = "Эффекты в превью не работают на этом телефоне (${error.errorCodeName}). Подробности — в «Диагностике» (значок сверху)"
                     player.setVideoEffects(emptyList())
                 } else {
                     // Остальное (сбой декодера и т. п.) обычно разовое: пробуем снова с того же места,
@@ -436,6 +443,11 @@ fun EditorScreen(
             }
         }
     }
+    // Автонарезка: прогресс анализа динамичности клипов (null — не идёт).
+    var autoProgress by remember { mutableStateOf<Float?>(null) }
+    // Автосубтитры: состояние панели и фоновая работа (скачивание модели, распознавание).
+    var subsState by remember { mutableStateOf<SubtitlesUiState>(SubtitlesUiState.NeedModel) }
+    var subsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         context.keepReadAccess(uri)
@@ -451,7 +463,8 @@ fun EditorScreen(
                 val r = withContext(Dispatchers.Default) {
                     BeatAnalyzer.analyze(context, uri) { p -> scope.launch(Dispatchers.Main) { analyzing = p } }
                 }
-                music = Music(uri, name.substringBeforeLast('.'), r.durationMs, r.bpm, r.beatsMs, r.envelope)
+                // Сила битов и сильные доли — для режима «Сильные доли» автобита.
+                music = Music(uri, name.substringBeforeLast('.'), r.durationMs, r.bpm, r.beats, r.envelope)
                 selected = SEL_MUSIC
                 toast = "Найдено битов: ${r.beatsMs.size} · ${r.bpm.toInt()} BPM"
             } catch (e: Exception) {
@@ -607,9 +620,108 @@ fun EditorScreen(
         }
     }
 
+    /** Пересчитать биты песни заново (режим, громкость и сдвиг музыки сохраняются). */
+    fun reanalyzeMusic() {
+        val m = music ?: return
+        player.pause()
+        analyzing = 0f
+        scope.launch {
+            try {
+                val r = withContext(Dispatchers.Default) {
+                    BeatAnalyzer.analyze(context, m.uri) { p -> scope.launch(Dispatchers.Main) { analyzing = p } }
+                }
+                music = m.copy(bpm = r.bpm, beats = r.beats)
+                toast = "Битов: ${r.beats.size} · ${r.bpm.toInt()} BPM"
+            } catch (e: Exception) {
+                toast = "Не удалось разобрать трек: ${e.message}"
+            } finally {
+                analyzing = null
+            }
+        }
+    }
+
+    /** Автонарезка под бит: оценка динамичности клипов на фоне, затем новая дорожка одним шагом истории. */
+    fun runAutoEdit(pace: AutoEdit.Pace, withTransitions: Boolean) {
+        val m = music ?: return
+        if (list.isEmpty() || autoProgress != null) return
+        player.pause()
+        val sources = list
+        autoProgress = 0f
+        scope.launch {
+            try {
+                val profiles = sources.mapIndexed { i, c ->
+                    autoProgress = i.toFloat() / sources.size
+                    withContext(Dispatchers.IO) { AutoEdit.motionProfile(context, c) }
+                }
+                val next = AutoEdit.build(
+                    sources, profiles, m, pace, withTransitions,
+                    listOf(TransitionType.PUNCH_IN, TransitionType.WHIP_LEFT, TransitionType.FLASH, TransitionType.WHIP_RIGHT, TransitionType.TWIST, TransitionType.GLITCH)
+                )
+                if (next.isEmpty()) toast = "Не получилось нарезать — мало битов или видео"
+                else {
+                    commit(next)
+                    selected = -1
+                    toast = "Нарезано под бит: ${next.size} кусков"
+                }
+            } catch (e: Exception) {
+                toast = "Автонарезка не удалась: ${e.message}"
+            } finally {
+                autoProgress = null
+            }
+        }
+    }
+
+    fun openSubtitles() {
+        player.pause(); selected = -1; selectedText = null
+        if (subsJob == null) subsState = if (Subtitles.isModelReady(context)) SubtitlesUiState.Ready else SubtitlesUiState.NeedModel
+        animPanel = "subs"
+    }
+
+    fun downloadSubsModel() {
+        subsJob?.cancel()
+        subsJob = scope.launch {
+            try {
+                subsState = SubtitlesUiState.Downloading(0f)
+                withContext(Dispatchers.IO) { Subtitles.downloadModel(context) { p -> scope.launch(Dispatchers.Main) { subsState = SubtitlesUiState.Downloading(p) } } }
+                subsState = SubtitlesUiState.Ready
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                subsState = SubtitlesUiState.Failed(e.message ?: "Не удалось скачать модель")
+            } finally {
+                subsJob = null
+            }
+        }
+    }
+
+    fun recognizeSubs() {
+        if (list.isEmpty()) return
+        val clipsNow = list
+        subsJob?.cancel()
+        subsJob = scope.launch {
+            try {
+                subsState = SubtitlesUiState.Working(0f)
+                val lines = withContext(Dispatchers.Default) {
+                    Subtitles.recognize(context, clipsNow) { p -> scope.launch(Dispatchers.Main) { subsState = SubtitlesUiState.Working(p) } }
+                }
+                subsState = SubtitlesUiState.Result(lines)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                subsState = SubtitlesUiState.Failed(e.message ?: "Не удалось распознать речь")
+            } finally {
+                subsJob = null
+            }
+        }
+    }
+
     fun runExport(watermark: Boolean) {
         exportWatermark = watermark
-        exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays) { exportState = it }
+        // Шрифты текста — заранее: экспорт рисует текст на GL-потоке и ждать скачивания там не может.
+        scope.launch {
+            Fonts.preload(context, texts.map { it.fontId })
+            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays) { exportState = it }
+        }
     }
 
     /** У PRO экспорт сразу без знака; у бесплатных сначала выбор: PRO, реклама или со знаком. */
@@ -672,6 +784,8 @@ fun EditorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Fg) }
+                // Диагностика: телефон, формат видео (HDR?), проверка каждого эффекта, последние ошибки.
+                IconButton(onClick = { player.pause(); showDiagnostics = true }) { Icon(Icons.Rounded.MonitorHeart, "Диагностика", tint = VC.Mute) }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(project.name, color = VC.Fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
                     Text(
@@ -808,7 +922,7 @@ fun EditorScreen(
                     }
                     IconButton(onClick = { toggleKeyframe(withHistory = animBefore == null) }, Modifier.size(40.dp)) {
                         Icon(
-                            if (kfHere) Icons.Rounded.Diamond else Icons.Outlined.Diamond,
+                            if (kfHere) VcIcons.Rhombus else VcIcons.RhombusOutline,
                             if (kfHere) "Убрать ключевой кадр" else "Поставить ключевой кадр",
                             tint = if (kfHere) VC.Lime else VC.Fg
                         )
@@ -931,13 +1045,17 @@ fun EditorScreen(
                             Tool(Icons.Rounded.Crop, "Правка") {
                                 if (list.isNotEmpty()) selected = Track.indexAt(list, position)
                             }
+                            Tool(Icons.Rounded.ClosedCaption, "Субтитры") { if (list.isNotEmpty()) openSubtitles() }
+                            Tool(Icons.Rounded.AutoFixHigh, "Автонарезка") {
+                                if (list.isNotEmpty()) { player.pause(); selected = -1; animPanel = "auto" }
+                            }
                             Tool(Icons.Rounded.Layers, "Слой") {
                                 if (list.isNotEmpty()) { player.pause(); pickLayer.launch(arrayOf("video/*")) }
                             }
                             Tool(Icons.Rounded.MusicNote, "Аудио") {
                                 if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
                             }
-                            Tool(Icons.Outlined.Diamond, "Кадры") {
+                            Tool(VcIcons.RhombusOutline, "Кадры") {
                                 if (list.isNotEmpty()) {
                                     player.pause()
                                     selected = Track.indexAt(list, position)
@@ -971,7 +1089,7 @@ fun EditorScreen(
                         } else {
                             Tool(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Mute) { selected = -1 }
                             Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
-                            Tool(Icons.Outlined.Diamond, "Кадры") { player.pause(); trimming = false; animBefore = list; animPanel = "keys" }
+                            Tool(VcIcons.RhombusOutline, "Кадры") { player.pause(); trimming = false; animBefore = list; animPanel = "keys" }
                             Tool(Icons.Rounded.Speed, "Скорость") { player.pause(); trimming = false; speedBefore = list }
                             Tool(Icons.Rounded.AutoAwesome, "Эффекты") { player.pause(); trimming = false; animBefore = list; animPanel = "fx" }
                             Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
@@ -995,6 +1113,29 @@ fun EditorScreen(
                 BoxPart {
                 // Открытая панель закрывает таймлайн и инструменты, превью остаётся как было.
                 when {
+                    animPanel == "subs" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        SubtitlesPanel(
+                            state = subsState,
+                            onDownload = { downloadSubsModel() },
+                            onRecognize = { recognizeSubs() },
+                            onApply = { lines ->
+                                texts = texts + Subtitles.toTextLayers(lines) { TextLayers.nextId() }
+                                toast = "Субтитры добавлены: ${lines.size}"
+                                subsState = SubtitlesUiState.Ready
+                                closePanel()
+                            },
+                            onDone = { closePanel() }
+                        )
+                    }
+                    animPanel == "auto" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        AutoEditPanel(
+                            hasMusic = music != null,
+                            analyzing = autoProgress,
+                            onPickMusic = { pickAudio.launch(arrayOf("audio/*")) },
+                            onRun = { pace, tr -> runAutoEdit(pace, tr) },
+                            onDone = { closePanel() }
+                        )
+                    }
                     animPanel == "layerKeys" && layerOpen != null -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         val l = layerOpen
                         KeyframePanel(
@@ -1041,7 +1182,8 @@ fun EditorScreen(
                             projectMs = totalRaw,
                             onChange = { l -> texts = texts.map { if (it.id == l.id) TextLayers.clamp(l, totalRaw) else it } },
                             onDelete = { texts = texts.filterNot { it.id == selText.id }; selectedText = null; toast = "Текст удалён" },
-                            onDone = { selectedText = null }
+                            onDone = { selectedText = null },
+                            positionMs = position
                         )
                     }
                     sel != null && animPanel == "keys" -> PanelHost(scroll = true, onClose = { closePanel() }) {
@@ -1136,6 +1278,8 @@ fun EditorScreen(
                                 }
                             },
                             onReplace = { pickAudio.launch(arrayOf("audio/*")) },
+                            playheadMusicMs = position + m.startMs,
+                            onReanalyze = { reanalyzeMusic() },
                             onDelete = { music = null; selected = -1; toast = "Музыка убрана" },
                             onBack = { selected = -1 }
                         )
@@ -1202,6 +1346,12 @@ fun EditorScreen(
                 onKeepWatermark = { askWatermark = false; runExport(watermark = true) },
                 onDismiss = { askWatermark = false }
             )
+        }
+
+        if (showDiagnostics) {
+            Box(Modifier.fillMaxSize().background(VC.Bg)) {
+                DiagnosticsScreen(firstClipUri = list.firstOrNull()?.uri, onBack = { showDiagnostics = false })
+            }
         }
 
         exportState?.let { st ->
@@ -1551,6 +1701,8 @@ private fun MusicPanel(
     onClipVolume: (Float) -> Unit,
     onCut: (Int) -> Unit,
     onReplace: () -> Unit,
+    playheadMusicMs: Long,
+    onReanalyze: () -> Unit,
     onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -1571,6 +1723,8 @@ private fun MusicPanel(
             }
             IconButton(onClick = onBack) { Icon(Icons.Rounded.Check, "Готово", tint = VC.Lime) }
         }
+        // Автобит песни: режим меток, ручные метки, пересчёт.
+        BeatPanel(music, playheadMusicMs, onMusic, onReanalyze)
         LabeledSlider("Громкость музыки", "${(music.volume * 100).toInt()}%", music.volume, 0f..1f, colors) {
             onMusic(music.copy(volume = it))
         }

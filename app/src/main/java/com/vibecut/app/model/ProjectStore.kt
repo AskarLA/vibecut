@@ -295,7 +295,12 @@ class ProjectStore(context: Context) {
         put("name", m.name)
         put("durationMs", m.durationMs)
         put("bpm", m.bpm.toDouble())
-        put("beatsMs", JSONArray().also { a -> m.beatsMs.forEach { a.put(it) } })
+        put("beats", JSONArray().also { a ->
+            m.beats.forEach { b ->
+                a.put(JSONObject().put("ms", b.ms).put("s", b.strength.toDouble()).put("d", b.downbeat).put("m", b.manual))
+            }
+        })
+        put("beatMode", m.beatMode.name)
         put("envelope", floatsToBase64(m.envelope))
         put("startMs", m.startMs)
         put("volume", m.volume.toDouble())
@@ -313,6 +318,45 @@ class ProjectStore(context: Context) {
         put("bold", t.bold)
         put("outline", t.outline)
         put("shadow", t.shadow)
+        put("fontId", t.fontId)
+        put("italic", t.italic)
+        put("uppercase", t.uppercase)
+        put("letterSpacing", t.letterSpacing.toDouble())
+        put("lineHeight", t.lineHeight.toDouble())
+        put("align", t.align.name)
+        put("opacity", t.opacity.toDouble())
+        put("rotation", t.rotation.toDouble())
+        put("outlineColor", t.outlineColor)
+        put("outlineWidth", t.outlineWidth.toDouble())
+        put("shadowColor", t.shadowColor)
+        put("shadowBlur", t.shadowBlur.toDouble())
+        put("shadowDx", t.shadowDx.toDouble())
+        put("shadowDy", t.shadowDy.toDouble())
+        put("glow", t.glow)
+        put("glowColor", t.glowColor)
+        put("glowRadius", t.glowRadius.toDouble())
+        put("boxEnabled", t.boxEnabled)
+        put("boxColor", t.boxColor)
+        put("boxOpacity", t.boxOpacity.toDouble())
+        put("boxPadding", t.boxPadding.toDouble())
+        put("boxRadius", t.boxRadius.toDouble())
+        t.gradient?.let { g ->
+            put("gradient", JSONObject().apply {
+                put("from", g.from); put("to", g.to); put("angle", g.angleDeg.toDouble())
+            })
+        }
+        put("animIn", t.animIn.name)
+        put("animInMs", t.animInMs)
+        put("animOut", t.animOut.name)
+        put("animOutMs", t.animOutMs)
+        if (t.keyframes.isNotEmpty()) put("keyframes", JSONArray().also { a ->
+            t.keyframes.forEach { k ->
+                a.put(transformToJson(k.t).apply {
+                    put("timeMs", k.timeMs)
+                    if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
+                })
+            }
+        })
     }
 
     // ---------- JSON: чтение ----------
@@ -426,25 +470,70 @@ class ProjectStore(context: Context) {
         name = o.getString("name"),
         durationMs = o.getLong("durationMs"),
         bpm = o.getDouble("bpm").toFloat(),
-        beatsMs = o.getJSONArray("beatsMs").let { a -> List(a.length()) { a.getLong(it) } },
+        beats = if (o.has("beats")) o.getJSONArray("beats").let { a ->
+            List(a.length()) {
+                val b = a.getJSONObject(it)
+                Beat(b.getLong("ms"), b.optDouble("s", 0.5).toFloat(), b.optBoolean("d", false), b.optBoolean("m", false))
+            }
+        } else o.getJSONArray("beatsMs").let { a -> List(a.length()) { Beat(a.getLong(it), 0.5f, it % 4 == 0) } },
+        beatMode = runCatching { BeatMode.valueOf(o.optString("beatMode", "ALL")) }.getOrDefault(BeatMode.ALL),
         envelope = base64ToFloats(o.optString("envelope", "")),
         startMs = o.optLong("startMs", 0L),
         volume = o.optDouble("volume", 1.0).toFloat(),
     )
 
-    private fun textFromJson(o: JSONObject) = TextLayer(
-        id = TextLayers.nextId(),
-        text = o.getString("text"),
-        startMs = o.getLong("startMs"),
-        endMs = o.getLong("endMs"),
-        x = o.optDouble("x", 0.0).toFloat(),
-        y = o.optDouble("y", 0.0).toFloat(),
-        size = o.optDouble("size", 1.0).toFloat(),
-        colorArgb = o.optInt("colorArgb", 0xFFF4F5F0.toInt()),
-        bold = o.optBoolean("bold", true),
-        outline = o.optBoolean("outline", false),
-        shadow = o.optBoolean("shadow", true),
-    )
+    private fun textFromJson(o: JSONObject): TextLayer {
+        val d = TextLayer(0, "", 0, 0) // значения по умолчанию для старых проектов
+        fun f(k: String, def: Float) = o.optDouble(k, def.toDouble()).toFloat()
+        return TextLayer(
+            id = TextLayers.nextId(),
+            text = o.getString("text"),
+            startMs = o.getLong("startMs"),
+            endMs = o.getLong("endMs"),
+            x = f("x", 0f),
+            y = f("y", 0f),
+            size = f("size", 1f),
+            colorArgb = o.optInt("colorArgb", d.colorArgb),
+            bold = o.optBoolean("bold", true),
+            outline = o.optBoolean("outline", false),
+            shadow = o.optBoolean("shadow", true),
+            fontId = o.optString("fontId", d.fontId).ifEmpty { d.fontId },
+            italic = o.optBoolean("italic", false),
+            uppercase = o.optBoolean("uppercase", false),
+            letterSpacing = f("letterSpacing", d.letterSpacing),
+            lineHeight = f("lineHeight", d.lineHeight),
+            align = TextAlignment.entries.firstOrNull { it.name == o.optString("align") } ?: d.align,
+            opacity = f("opacity", d.opacity),
+            rotation = f("rotation", d.rotation),
+            outlineColor = o.optInt("outlineColor", d.outlineColor),
+            outlineWidth = f("outlineWidth", d.outlineWidth),
+            shadowColor = o.optInt("shadowColor", d.shadowColor),
+            shadowBlur = f("shadowBlur", d.shadowBlur),
+            shadowDx = f("shadowDx", d.shadowDx),
+            shadowDy = f("shadowDy", d.shadowDy),
+            glow = o.optBoolean("glow", false),
+            glowColor = o.optInt("glowColor", d.glowColor),
+            glowRadius = f("glowRadius", d.glowRadius),
+            boxEnabled = o.optBoolean("boxEnabled", false),
+            boxColor = o.optInt("boxColor", d.boxColor),
+            boxOpacity = f("boxOpacity", d.boxOpacity),
+            boxPadding = f("boxPadding", d.boxPadding),
+            boxRadius = f("boxRadius", d.boxRadius),
+            gradient = o.optJSONObject("gradient")?.let { g ->
+                TextGradient(g.optInt("from", d.colorArgb), g.optInt("to", d.colorArgb), g.optDouble("angle", 90.0).toFloat())
+            },
+            animIn = TextAnim.entries.firstOrNull { it.name == o.optString("animIn") } ?: TextAnim.NONE,
+            animInMs = o.optLong("animInMs", d.animInMs),
+            animOut = TextAnim.entries.firstOrNull { it.name == o.optString("animOut") } ?: TextAnim.NONE,
+            animOutMs = o.optLong("animOutMs", d.animOutMs),
+            keyframes = o.optJSONArray("keyframes")?.objects()?.map { k ->
+                Keyframe(
+                    k.getLong("timeMs"), transformFromJson(k),
+                    k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
+                )
+            }?.sortedBy { it.timeMs } ?: emptyList(),
+        )
+    }
 
     private fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
 

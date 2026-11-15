@@ -5,6 +5,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import com.vibecut.app.model.Beat
 import java.nio.ByteOrder
 import kotlin.math.ln
 import kotlin.math.max
@@ -28,8 +29,11 @@ object BeatAnalyzer {
         val envelope: FloatArray,
         val bpm: Float,
         /** Времена битов в миллисекундах от начала трека. */
-        val beatsMs: List<Long>,
-    )
+        val beats: List<Beat>,
+    ) {
+        /** Только времена — для старых вызовов. */
+        val beatsMs: List<Long> get() = beats.map { it.ms }
+    }
 
     const val ENVELOPE_STEP_MS = 50L
     private const val HOP = 512
@@ -112,15 +116,8 @@ object BeatAnalyzer {
         val hopMs = HOP * 1000.0 / sampleRate
         val durationMs = if (durationUs > 0) durationUs / 1000 else (energies.size * hopMs).toLong()
         onProgress(1f)
-        return Result(
-            durationMs = durationMs,
-            envelope = envelope(energies, hopMs),
-            bpm = 0f,
-            beatsMs = emptyList(),
-        ).let { base ->
-            val (bpm, beats) = beats(energies, hopMs, durationMs)
-            Result(base.durationMs, base.envelope, bpm, beats)
-        }
+        val (bpm, beats) = beats(energies, hopMs, durationMs)
+        return Result(durationMs, envelope(energies, hopMs), bpm, beats)
     }
 
     private fun envelope(e: List<Float>, hopMs: Double): FloatArray {
@@ -137,7 +134,7 @@ object BeatAnalyzer {
         return out
     }
 
-    private fun beats(e: List<Float>, hopMs: Double, durationMs: Long): Pair<Float, List<Long>> {
+    private fun beats(e: List<Float>, hopMs: Double, durationMs: Long): Pair<Float, List<Beat>> {
         if (e.size < 64) return 0f to emptyList()
         // 1) Сила удара: рост логарифмической громкости.
         val logE = FloatArray(e.size) { ln(1f + 1000f * e[it]) }
@@ -174,9 +171,28 @@ object BeatAnalyzer {
             if (s > bestSum) { bestSum = s; bestPhase = p }
         }
         val periodMs = bestLag * hopMs
-        val beats = ArrayList<Long>()
+        val times = ArrayList<Double>()
         var t = bestPhase * hopMs
-        while (t < durationMs) { beats.add(t.toLong()); t += periodMs }
-        return (60_000.0 / periodMs).toFloat() to beats
+        while (t < durationMs) { times.add(t); t += periodMs }
+        // Сила бита: самый сильный удар в окне ±2 окон вокруг него, нормируем по самому сильному.
+        val raw = FloatArray(times.size) { k ->
+            val c = (times[k] / hopMs).roundToInt()
+            var m = 0f
+            for (j in maxOf(0, c - 2)..minOf(onset.size - 1, c + 2)) m = max(m, onset[j])
+            m
+        }
+        val peak = raw.maxOrNull()?.takeIf { it > 0f } ?: 1f
+        val strength = FloatArray(raw.size) { (raw[it] / peak).coerceIn(0f, 1f) }
+        // Сильная доля такта из 4: фаза 0..3 с наибольшей суммой силы.
+        var bestBar = 0
+        var barSum = -1f
+        for (ph in 0 until 4) {
+            var s = 0f
+            var k = ph
+            while (k < strength.size) { s += strength[k]; k += 4 }
+            if (s > barSum) { barSum = s; bestBar = ph }
+        }
+        val list = times.mapIndexed { k, ms -> Beat(ms.toLong(), strength[k], k % 4 == bestBar) }
+        return (60_000.0 / periodMs).toFloat() to list
     }
 }

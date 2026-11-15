@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Diamond
-import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -95,7 +93,7 @@ fun KeyframePanel(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(if (hasKeyHere) Icons.Rounded.Diamond else Icons.Outlined.Diamond, null, tint = tint, modifier = Modifier.size(18.dp))
+                Icon(if (hasKeyHere) VcIcons.Rhombus else VcIcons.RhombusOutline, null, tint = tint, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(if (hasKeyHere) "Убрать кадр" else "Поставить кадр", color = tint, fontSize = 13.sp)
             }

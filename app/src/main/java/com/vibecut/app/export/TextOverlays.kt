@@ -1,68 +1,251 @@
 package com.vibecut.app.export
 
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Typeface
+import android.graphics.Shader
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.media3.common.Effect
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
+import com.vibecut.app.model.Keyframes
+import com.vibecut.app.model.TextAlignment
+import com.vibecut.app.model.TextAnim
 import com.vibecut.app.model.TextLayer
 import com.vibecut.app.model.TextLayers
+import com.vibecut.app.model.Transform
+import com.vibecut.app.ui.Fonts
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
-private const val LINE_SPACING = 1.15f
+private const val BIG = 100000f
 
-private fun layerPaint(l: TextLayer, height: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    textSize = height / 14f * l.size
-    typeface = if (l.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-    textAlign = Paint.Align.CENTER
+/** Готовая раскладка текста слоя: размеры в пикселях кадра. */
+private class TextBlock(val layout: StaticLayout, val paint: TextPaint, val w: Float, val h: Float, val len: Int)
+
+private fun displayText(l: TextLayer) = if (l.uppercase) l.text.uppercase() else l.text
+
+private fun buildBlock(l: TextLayer, frameW: Int, frameH: Int): TextBlock {
+    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = frameH / 14f * l.size
+        typeface = Fonts.styled(l.fontId, l.bold, l.italic)
+        letterSpacing = l.letterSpacing
+    }
+    val text = displayText(l)
+    // Без переноса, пока текст влезает в 92% кадра; дальше переносим по словам.
+    val desired = Layout.getDesiredWidth(text, paint)
+    val width = kotlin.math.ceil(min(desired, frameW * 0.92f)).toInt().coerceAtLeast(1)
+    val align = when (l.align) {
+        TextAlignment.LEFT -> Layout.Alignment.ALIGN_NORMAL
+        TextAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+        TextAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+    }
+    val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+        .setAlignment(align)
+        .setLineSpacing(0f, l.lineHeight)
+        .setIncludePad(false)
+        .build()
+    return TextBlock(layout, paint, width.toFloat(), layout.height.toFloat(), text.length)
 }
 
-/** Границы текстового блока слоя в пикселях кадра (для рамки выделения в превью). */
-fun textLayerBounds(l: TextLayer, width: Int, height: Int): RectF {
-    val p = layerPaint(l, height)
-    val lines = l.text.split('\n')
-    val lh = p.textSize * LINE_SPACING
-    val w = lines.maxOf { p.measureText(it) }
-    val h = lh * lines.size
-    val cx = width / 2f + l.x * width
-    val cy = height / 2f + l.y * height
-    return RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+private fun keyAt(l: TextLayer, timeMs: Long?): Transform =
+    Keyframes.at(l.keyframes, ((timeMs ?: l.startMs) - l.startMs).coerceAtLeast(0L))
+
+/** Границы текстового блока слоя в пикселях кадра (для рамки выделения в превью); анимации не учитываются. */
+fun textLayerBounds(l: TextLayer, width: Int, height: Int, timeMs: Long? = null): RectF {
+    val b = buildBlock(l, width, height)
+    val kf = keyAt(l, timeMs)
+    val pad = if (l.boxEnabled) l.boxPadding * b.paint.textSize else 0f
+    val s = kf.scale.coerceAtLeast(0.001f)
+    val hw = (b.w / 2 + pad) * s
+    val hh = (b.h / 2 + pad) * s
+    val a = Math.toRadians((l.rotation + kf.rotation).toDouble())
+    val ex = abs(cos(a)).toFloat() * hw + abs(sin(a)).toFloat() * hh
+    val ey = abs(sin(a)).toFloat() * hw + abs(cos(a)).toFloat() * hh
+    val cx = width / 2f + (l.x + kf.x) * width
+    val cy = height / 2f + (l.y + kf.y) * height
+    return RectF(cx - ex, cy - ey, cx + ex, cy + ey)
 }
 
-/** Единственный источник правды о виде текста: им рисуют и превью, и экспорт. */
-fun drawTextLayers(canvas: Canvas, width: Int, height: Int, layers: List<TextLayer>) {
-    for (l in layers) {
-        if (l.text.isEmpty()) continue
-        val p = layerPaint(l, height)
-        val lines = l.text.split('\n')
-        val lh = p.textSize * LINE_SPACING
-        val cx = width / 2f + l.x * width
-        val cy = height / 2f + l.y * height
-        val top = cy - lh * lines.size / 2f
-        val fm = p.fontMetrics
-        val stroke = Paint(p).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = p.textSize * 0.14f
-            strokeJoin = Paint.Join.ROUND
-            color = 0xFF000000.toInt()
-        }
-        p.style = Paint.Style.FILL
-        p.color = l.colorArgb
-        if (l.shadow) p.setShadowLayer(p.textSize * 0.12f, 0f, p.textSize * 0.05f, 0xCC000000.toInt())
-        lines.forEachIndexed { i, line ->
-            // Базовая линия так, чтобы строка визуально стояла по центру своей ячейки.
-            val base = top + lh * i + lh / 2f - (fm.ascent + fm.descent) / 2f
-            if (l.outline) canvas.drawText(line, cx, base, stroke)
-            canvas.drawText(line, cx, base, p)
+/** Состояние анимации: что она делает с текстом в данный момент. */
+private class AnimState {
+    var alpha = 1f
+    var scale = 1f
+    var dy = 0f      // сдвиг вниз, доли высоты кадра
+    var blur = 0f    // размытие, em
+    var reveal = 1f  // доля показанных символов
+}
+
+private fun easeOut(p: Float) = 1f - (1f - p).pow(3)
+private fun easeBack(p: Float): Float {
+    val c = 1.70158f
+    val q = p - 1f
+    return 1f + (c + 1f) * q * q * q + c * q * q
+}
+
+/** p: 0 — скрыт, 1 — показан полностью. */
+private fun applyAnim(a: TextAnim, p: Float, s: AnimState) {
+    if (a == TextAnim.NONE || p >= 1f) return
+    when (a) {
+        TextAnim.NONE -> {}
+        TextAnim.FADE -> s.alpha *= p
+        TextAnim.POP -> { s.scale *= 0.4f + 0.6f * easeBack(p); s.alpha *= min(1f, p * 4f) }
+        TextAnim.SLIDE_UP -> { s.dy += (1f - easeOut(p)) * 0.06f; s.alpha *= p }
+        TextAnim.TYPEWRITER -> s.reveal = min(s.reveal, p)
+        TextAnim.BLUR_IN -> { s.blur = max(s.blur, (1f - p) * 0.35f); s.alpha *= p }
+        TextAnim.SCALE -> { s.scale *= 1f + (1f - easeOut(p)) * 1.5f; s.alpha *= min(1f, p * 3f) }
+        TextAnim.BOUNCE -> {
+            s.scale *= 1f - exp(-6f * p) * cos(11f * p)
+            s.alpha *= min(1f, p * 5f)
         }
     }
 }
 
+/** true — вид слоя в этот момент не меняется со временем (кадр можно не перерисовывать). */
+internal fun textLayerIsStaticAt(l: TextLayer, timeMs: Long): Boolean {
+    val local = timeMs - l.startMs
+    val dur = l.endMs - l.startMs
+    return l.keyframes.isEmpty() &&
+        (l.animIn == TextAnim.NONE || local >= l.animInMs) &&
+        (l.animOut == TextAnim.NONE || dur - local >= l.animOutMs)
+}
+
+/** Рисует текст блока; reveal < 1 — только первые символы (печатная машинка). */
+private fun drawRevealed(canvas: Canvas, b: TextBlock, reveal: Float) {
+    val layout = b.layout
+    if (reveal >= 1f) { layout.draw(canvas); return }
+    val n = (b.len * reveal).toInt()
+    if (n <= 0) return
+    val line = layout.getLineForOffset(n - 1)
+    val cut = if (n >= layout.getLineEnd(line)) BIG else layout.getPrimaryHorizontal(n)
+    val top = layout.getLineTop(line).toFloat()
+    val bottom = layout.getLineBottom(line).toFloat()
+    // Строки выше текущей целиком, в текущей — до правого края последнего показанного символа.
+    canvas.save()
+    canvas.clipRect(-BIG, -BIG, BIG, top)
+    layout.draw(canvas)
+    canvas.restore()
+    canvas.save()
+    canvas.clipRect(-BIG, top, cut, bottom)
+    layout.draw(canvas)
+    canvas.restore()
+}
+
+/**
+ * Единственный источник правды о виде текста: им рисуют и превью, и экспорт.
+ * timeMs — проектное время; null — «без анимаций» (слой в покое, ключи на нулевом кадре).
+ */
+fun drawTextLayers(canvas: Canvas, width: Int, height: Int, layers: List<TextLayer>, timeMs: Long? = null) {
+    for (l in layers) {
+        if (l.text.isEmpty()) continue
+        drawLayer(canvas, width, height, l, timeMs)
+    }
+}
+
+private fun drawLayer(canvas: Canvas, width: Int, height: Int, l: TextLayer, timeMs: Long?) {
+    val st = AnimState()
+    if (timeMs != null) {
+        val local = (timeMs - l.startMs).coerceAtLeast(0L)
+        val dur = l.endMs - l.startMs
+        if (l.animIn != TextAnim.NONE && l.animInMs > 0)
+            applyAnim(l.animIn, (local.toFloat() / l.animInMs).coerceIn(0f, 1f), st)
+        if (l.animOut != TextAnim.NONE && l.animOutMs > 0)
+            applyAnim(l.animOut, ((dur - local).toFloat() / l.animOutMs).coerceIn(0f, 1f), st)
+    }
+    val alpha = (l.opacity * st.alpha).coerceIn(0f, 1f)
+    if (alpha <= 0.002f) return
+    val kf = keyAt(l, timeMs)
+    val b = buildBlock(l, width, height)
+    val p = b.paint
+    val size = p.textSize
+
+    val cx = width / 2f + (l.x + kf.x) * width
+    val cy = height / 2f + (l.y + kf.y + st.dy) * height
+    val scale = (st.scale * kf.scale).coerceAtLeast(0.001f)
+
+    // Прозрачность слоя — на всю группу (плашка, тень, текст), а не на каждый проход отдельно.
+    val restore = if (alpha < 0.999f) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (alpha * 255).roundToInt())
+    else canvas.save()
+    canvas.translate(cx, cy)
+    canvas.rotate(l.rotation + kf.rotation)
+    canvas.scale(scale, scale)
+    canvas.translate(-b.w / 2, -b.h / 2)
+
+    // Плашка за текстом.
+    if (l.boxEnabled) {
+        val pad = l.boxPadding * size
+        val r = l.boxRadius * size
+        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = l.boxColor
+            this.alpha = (android.graphics.Color.alpha(l.boxColor) * l.boxOpacity).roundToInt().coerceIn(0, 255)
+        }
+        canvas.drawRoundRect(-pad, -pad, b.w + pad, b.h + pad, r, r, boxPaint)
+    }
+
+    // Свечение: размытая копия за текстом, два прохода для яркости.
+    if (l.glow) {
+        p.style = Paint.Style.FILL
+        p.shader = null
+        p.clearShadowLayer()
+        p.color = l.glowColor
+        p.maskFilter = BlurMaskFilter((l.glowRadius * size).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+        drawRevealed(canvas, b, st.reveal)
+        drawRevealed(canvas, b, st.reveal)
+    }
+
+    p.maskFilter = if (st.blur > 0.01f) BlurMaskFilter(st.blur * size, BlurMaskFilter.Blur.NORMAL) else null
+
+    val hasStroke = l.outline && l.outlineWidth > 0f
+    fun shadowOn() {
+        if (l.shadow) p.setShadowLayer((l.shadowBlur * size).coerceAtLeast(0.5f), l.shadowDx * size, l.shadowDy * size, l.shadowColor)
+        else p.clearShadowLayer()
+    }
+    // Обводка (тень отбрасывает она, чтобы не двоилась), затем заливка.
+    if (hasStroke) {
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = l.outlineWidth * size
+        p.strokeJoin = Paint.Join.ROUND
+        p.shader = null
+        p.color = l.outlineColor
+        shadowOn()
+        drawRevealed(canvas, b, st.reveal)
+    }
+    p.style = Paint.Style.FILL
+    val g = l.gradient
+    if (g != null) {
+        val a = Math.toRadians(g.angleDeg.toDouble())
+        val dx = cos(a).toFloat()
+        val dy = sin(a).toFloat()
+        val half = abs(dx) * b.w / 2 + abs(dy) * b.h / 2
+        val mx = b.w / 2
+        val my = b.h / 2
+        p.shader = LinearGradient(mx - dx * half, my - dy * half, mx + dx * half, my + dy * half, g.from, g.to, Shader.TileMode.CLAMP)
+        p.color = 0xFF000000.toInt()
+    } else {
+        p.shader = null
+        p.color = l.colorArgb
+    }
+    if (hasStroke) p.clearShadowLayer() else shadowOn()
+    drawRevealed(canvas, b, st.reveal)
+
+    canvas.restoreToCount(restore)
+}
+
 /**
  * Один полнокадровый оверлей. Время — проектное (мкс), эффект ставится на уровне композиции.
+ * Шрифты должны быть загружены заранее: Fonts.preload(context, ids) перед запуском экспорта.
  */
 fun textOverlayEffect(layers: List<TextLayer>, width: Int = 1080, height: Int = 1920): Effect? {
     if (layers.isEmpty()) return null
@@ -76,21 +259,24 @@ private class TextFrameOverlay(
     private val h: Int,
 ) : BitmapOverlay() {
     private var cached: Bitmap? = null
-    private var cachedIds: List<Long>? = null
+    private var cachedKey: String? = null
 
     // Настройки по умолчанию (OverlaySettings): scale = (1,1), оба якоря = (0,0), поворот 0,
     // альфа 1. Оверлей w×h на кадре w×h при scale 1 занимает весь кадр — отдельные настройки не нужны.
     @Synchronized
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
-        val visible = TextLayers.visibleAt(layers, presentationTimeUs / 1000)
-        val ids = visible.map { it.id }
+        val t = presentationTimeUs / 1000
+        val visible = TextLayers.visibleAt(layers, t)
+        // Пока ничего не движется — кадр общий; иначе перерисовываем каждые ~33 мс.
+        val dynamic = visible.any { !textLayerIsStaticAt(it, t) }
+        val key = visible.joinToString(",") { it.id.toString() } + if (dynamic) "@${t / 33}" else ""
         val old = cached
-        if (old != null && ids == cachedIds) return old
+        if (old != null && key == cachedKey) return old
         // Нужен НОВЫЙ экземпляр: BitmapOverlay перезагружает текстуру только при смене ссылки.
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        drawTextLayers(Canvas(bmp), w, h, visible)
+        drawTextLayers(Canvas(bmp), w, h, visible, t)
         cached = bmp
-        cachedIds = ids
+        cachedKey = key
         return bmp
     }
 }

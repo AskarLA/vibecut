@@ -1,5 +1,6 @@
 package com.vibecut.app.export
 
+import com.vibecut.app.util.Diagnostics
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Color
@@ -140,6 +141,9 @@ class Exporter(private val context: Context) {
         // Текст — эффект всего ролика: его время идёт по проекту, а не по клипу.
         val composition = Composition.Builder(sequences)
             .setVideoCompositorSettings(compositor)
+            // HDR с телефона (HLG/HDR10) переводим в обычный SDR: цветокор и эффекты рассчитаны на SDR,
+            // а в HDR-значениях цвета «ехали» и эффекты выглядели не так, как в превью.
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             // Текст и водяной знак — поверх всего ролика, после сложения слоёв: слой не закроет знак.
             .apply {
                 val top = listOfNotNull(textOverlayEffect(texts), if (watermark) OverlayEffect(listOf(watermarkOverlay())) else null)
@@ -167,7 +171,10 @@ class Exporter(private val context: Context) {
                     main.removeCallbacksAndMessages(null)
                     transformer = null
                     out.delete()
-                    onState(State.Failed(exportException.message ?: "Не удалось собрать видео"))
+                    // Код ошибки и причина — в журнал «Диагностики»: по ним видно, какой шаг сломался на телефоне.
+                    val why = listOfNotNull(exportException.errorCodeName, exportException.message, exportException.cause?.message).joinToString(" · ")
+                    Diagnostics.log("Экспорт", why, exportException)
+                    onState(State.Failed(why.ifBlank { "Не удалось собрать видео" }))
                 }
             })
             .build()

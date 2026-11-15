@@ -38,11 +38,11 @@ class ProjectStoreTest {
             keyframes = listOf(Keyframe(0, Transform()), Keyframe(2500, Transform(0.1f, -0.2f, 1.5f, 12f))),
             shake = Shake.PRESETS.first(),
         )
+        // Биты списком мс (как в старых проектах) → сила 0.5, сильная доля на каждом 4-м.
         val music = Music(
-            uri = Uri.parse("content://docs/beat.m4a"), name = "beat120", durationMs = 20000, bpm = 120f,
-            beatsMs = listOf(250L, 750L, 1250L), envelope = floatArrayOf(0f, .5f, 1f, .25f),
-            startMs = 300, volume = .8f,
-        )
+            Uri.parse("content://docs/beat.m4a"), "beat120", 20000, 120f,
+            listOf(250L, 750L, 1250L), floatArrayOf(0f, .5f, 1f, .25f),
+        ).copy(startMs = 300, volume = .8f)
         val text = TextLayer(id = 7, text = "Привет\nмир", startMs = 500, endMs = 3500, x = .1f, y = -.3f, size = 1.4f, outline = true)
 
         val created = store.create("Тест сохранения", listOf(clip))
