@@ -18,7 +18,12 @@ data class FxSpec(val id: String, val title: String, val min: Float, val max: Fl
 enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) {
     MOTION_BLUR(
         "Смаз движения", "Как RSMB: смазывает кадр при тряске, зуме и движении ключей",
-        listOf(FxSpec("amount", "Сила", 0f, 200f, 100f, "%"), FxSpec("quality", "Качество", 4f, 32f, 16f))
+        listOf(
+            FxSpec("amount", "Сила", 0f, 200f, 100f, "%"),
+            FxSpec("quality", "Качество", 4f, 32f, 16f),
+            // Смаз того, что движется в самом видео (по оптическому потоку), а не только тряски и ключей.
+            FxSpec("flow", "Движение в кадре", 0f, 100f, 100f, "%"),
+        )
     ),
     ZOOM_BLUR(
         "Радиальное размытие", "Смаз от центра к краям — для ударов и переходов",

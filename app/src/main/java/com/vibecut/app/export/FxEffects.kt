@@ -83,6 +83,8 @@ varying vec2 vUv;
 uniform vec3 uA0;
 uniform vec3 uA1;
 uniform float uTaps;
+uniform sampler2D uFlowSampler;
+uniform float uFlowAmt;
 #elif MODE == 1
 uniform float uAmount;
 #elif MODE == 2
@@ -101,6 +103,10 @@ uniform float uCell;
 uniform float uSeed;
 #endif
 
+#if MODE == 0
+${FlowEstimator.DECODE_GLSL}
+#endif
+
 // Выборка с зажимом к краю кадра.
 vec4 tap(vec2 p) { return texture2D(uTexSampler, clamp(p, 0.0, 1.0)); }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -112,6 +118,8 @@ void main() {
   vec2 q = vUv;
   vec2 a = vec2(dot(uA0, vec3(q, 1.0)), dot(uA1, vec3(q, 1.0)));
   vec2 d = q - a;
+  // Движение внутри кадра: поток от прошлого кадра к текущему, умноженный на выдержку.
+  if (uFlowAmt > 0.0) d += uFlowAmt * vcFlow(uFlowSampler, q);
   vec4 acc = vec4(0.0);
   float n = 0.0;
   for (int i = 0; i < 32; i++) {
@@ -251,6 +259,16 @@ private class FxProgram(
     private var width = 1
     private var height = 1
 
+    // Оптический поток (только смаз движения): копия прошлого входного кадра и его время.
+    private var flowEstimator: FlowEstimator? = null
+    private var prevTex = 0
+    private var prevFbo = 0
+    private var prevW = 0
+    private var prevH = 0
+    private var prevTimeUs = Long.MIN_VALUE
+    private var flowTex = 0
+    private var flowAmt = 0f
+
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth.coerceAtLeast(1)
         height = inputHeight.coerceAtLeast(1)
@@ -259,8 +277,19 @@ private class FxProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
+            // estimate() и копия кадра переключают FBO/viewport — запоминаем и возвращаем то, что поставил Media3.
+            val savedFbo = IntArray(1)
+            val savedVp = IntArray(4)
+            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, savedFbo, 0)
+            GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, savedVp, 0)
+            fun restoreTarget() {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, savedFbo[0])
+                GLES20.glViewport(savedVp[0], savedVp[1], savedVp[2], savedVp[3])
+            }
             val frame = resolve(presentationTimeUs)
+            flowAmt = 0f
             val active = frame != null && setUniforms(frame, presentationTimeUs, inputTexId)
+            restoreTarget()
             val p = if (active) fx else copy
             if (!active) {
                 copy.use()
@@ -270,9 +299,50 @@ private class FxProgram(
             p.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GlUtil.checkGlError()
+            if (type == FxType.MOTION_BLUR && frame != null && (frame.values["flow"] ?: 0f) > 0f &&
+                (frame.values["amount"] ?: 0f) > 0f
+            ) {
+                savePrev(inputTexId, presentationTimeUs)
+                restoreTarget()
+            }
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e, presentationTimeUs)
         }
+    }
+
+    /** Копирует входной кадр в собственную текстуру для следующего кадра. */
+    private fun savePrev(inputTexId: Int, us: Long) {
+        if (prevTex == 0 || prevW != width || prevH != height) {
+            if (prevTex != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(prevTex), 0)
+                GLES20.glDeleteFramebuffers(1, intArrayOf(prevFbo), 0)
+            }
+            val t = IntArray(1)
+            val f = IntArray(1)
+            GLES20.glGenTextures(1, t, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glGenFramebuffers(1, f, 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, f[0])
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, t[0], 0)
+            prevTex = t[0]
+            prevFbo = f[0]
+            prevW = width
+            prevH = height
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo)
+        GLES20.glViewport(0, 0, width, height)
+        copy.use()
+        copy.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+        copy.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+        copy.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GlUtil.checkGlError()
+        prevTimeUs = us
     }
 
     /** Заполняет uniform эффекта; false — сила нулевая, кадр просто копируется. */
@@ -283,11 +353,29 @@ private class FxProgram(
         fun toUv(heightFrac: Float) = floatArrayOf(heightFrac / aspect, heightFrac)
         when (type) {
             FxType.MOTION_BLUR -> {
-                val from = f.motionFrom ?: return false
-                val to = f.motionTo ?: return false
-                if (from == to || v("amount") <= 0f) return false
-                val a = blurMatrix(from, to, width.toDouble() / height)
+                if (v("amount") <= 0f) return false
+                val from = f.motionFrom
+                val to = f.motionTo
+                val analytic = from != null && to != null && from != to
+                // Поток считаем только для обычного следующего кадра: не после перемотки и не на стыке клипов.
+                val gap = us - prevTimeUs
+                var useFlow = false
+                if (v("flow") > 0f && prevTex != 0 && prevW == width && prevH == height &&
+                    prevTimeUs != Long.MIN_VALUE && gap > 0 && gap <= 100_000L
+                ) {
+                    val est = flowEstimator ?: FlowEstimator().also { flowEstimator = it }
+                    flowTex = est.estimate(prevTex, texId, width, height)
+                    // Выдержка 180 %: половина межкадрового сдвига при amount = 100.
+                    flowAmt = v("flow") / 100f * v("amount") / 100f * 0.5f
+                    useFlow = true
+                }
+                if (!analytic && !useFlow) return false
+                val a = if (analytic) blurMatrix(from!!, to!!, width.toDouble() / height)
+                else doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
                 fx.use()
+                fx.setFloatUniform("uFlowAmt", if (useFlow) flowAmt else 0f)
+                // Без потока сэмплер всё равно должен указывать на валидную текстуру.
+                fx.setSamplerTexIdUniform("uFlowSampler", if (useFlow) flowTex else texId, 1)
                 fx.setFloatsUniform("uA0", floatArrayOf(a[0].toFloat(), a[1].toFloat(), a[2].toFloat()))
                 fx.setFloatsUniform("uA1", floatArrayOf(a[3].toFloat(), a[4].toFloat(), a[5].toFloat()))
                 fx.setFloatUniform("uTaps", v("quality").coerceIn(2f, 32f))
@@ -341,6 +429,13 @@ private class FxProgram(
         try {
             fx.delete()
             copy.delete()
+            flowEstimator?.release()
+            flowEstimator = null
+            if (prevTex != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(prevTex), 0)
+                GLES20.glDeleteFramebuffers(1, intArrayOf(prevFbo), 0)
+                prevTex = 0
+            }
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e)
         }

@@ -675,6 +675,12 @@ fun EditorScreen(
                                 key(gradeFrame) { GradedFrame(gradeFrame, if (gradeBypass) ColorGrade.NEUTRAL else grade, fit) }
                             }
                         }
+                        // Растворение: продолжение уходящего клипа вторым плеером поверх основного.
+                        val dWindows = Transitions.dissolveWindows(list, starts, beats)
+                        if (dWindows.isNotEmpty()) {
+                            val dEffects = remember(fxBroken) { if (fxBroken) emptyList() else listOf<androidx.media3.common.Effect>(LiveGradeEffect { liveGrade.get() }) }
+                            DissolvePreview(dWindows, { position }, playing, dEffects, fit, Modifier.fillMaxSize())
+                        }
                         TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize())
                     }
                 }

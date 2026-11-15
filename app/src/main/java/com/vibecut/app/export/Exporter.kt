@@ -116,8 +116,17 @@ class Exporter(private val context: Context) {
                 .addItems(items)
                 .build()
         )
-        // Музыка — отдельная звуковая дорожка, Transformer смешивает её со звуком клипов.
         val projectMs = clips.sumOf { it.lengthMs }
+        // Растворения — вторая видеодорожка СРАЗУ после основной (индекс 1): компоновщик кладёт её сверху
+        // с прозрачностью по времени. Продолжение уходящего клипа вписывается и окрашивается так же.
+        val windows = Transitions.dissolveWindows(clips, starts, beatsMs)
+        dissolveSequence(windows, projectMs) { w ->
+            listOf(
+                Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT),
+                transformEffect { w.motion },
+            ) + gradeEffects(grade)
+        }?.let { sequences += it }
+        // Музыка — отдельная звуковая дорожка, Transformer смешивает её со звуком клипов.
         if (music != null && music.lengthIn(projectMs) > Clip.MIN_MS) {
             val m = EditedMediaItem.Builder(music.toMediaItem(projectMs))
                 .setRemoveVideo(true)
@@ -127,6 +136,7 @@ class Exporter(private val context: Context) {
         }
         // Текст — эффект всего ролика: его время идёт по проекту, а не по клипу.
         val composition = Composition.Builder(sequences)
+            .apply { if (windows.isNotEmpty()) setVideoCompositorSettings(dissolveCompositorSettings(windows)) }
             .apply { textOverlayEffect(texts)?.let { setEffects(Effects(emptyList(), listOf(it))) } }
             .build()
 

@@ -37,7 +37,8 @@ class TransitionsTest {
 
     @Test
     fun halfEnds() {
-        for (type in TransitionType.entries) {
+        // Растворение — наложение, а не шейдер на половинах; его проверяет dissolveMath.
+        for (type in TransitionType.entries.filterNot { it.isDissolve }) {
             assertTrue("$type OUT p=1", strong(Transitions.half(type, true, 1f, 0)))
             assertTrue("$type IN p=0", strong(Transitions.half(type, false, 0f, 0)))
             assertTrue("$type OUT p=0", idle(Transitions.half(type, true, 0f, 0)))
@@ -90,5 +91,24 @@ class TransitionsTest {
         } finally {
             store.delete(created.id)
         }
+    }
+
+    @Test
+    fun dissolveMath() {
+        val u = android.net.Uri.parse("content://media/external/video/media/9")
+        // У A после точки склейки 2 с исходника; переход 600 мс, B длиной 3 с.
+        val a = Clip(uri = u, sourceMs = 5000, startMs = 0, endMs = 3000, transitionOut = Transition(TransitionType.DISSOLVE, 600))
+        val b = Clip(uri = u, sourceMs = 5000, startMs = 1000, endMs = 4000)
+        val clips = listOf(a, b)
+        assertEquals(600L, Transitions.dissolveMs(clips, 0))
+        // Хвоста исходника мало — растворение короче.
+        assertEquals(200L, Transitions.dissolveMs(listOf(a.copy(endMs = 4800), b), 0))
+        assertEquals(1f, Transitions.dissolveAlpha(0, 600), 0.001f)
+        assertEquals(0f, Transitions.dissolveAlpha(600, 600), 0.001f)
+        val w = Transitions.dissolveWindows(clips, listOf(0L, 3000L, 6000L), emptyList()).single()
+        assertEquals(3000L, w.startMs)
+        assertEquals(3000L, w.srcStartMs)
+        // Конец A не трогается шейдером, растворение — только наложение.
+        assertEquals(TrFrame.NONE, Transitions.frame(clips, 0, 2900))
     }
 }

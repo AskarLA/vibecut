@@ -50,7 +50,7 @@ void main() {
 }
 """
 
-        // Смешивание двух кадров. Именно эту функцию заменит оптический поток (варп по вектору движения).
+        // Простое смешивание/копирование: копия кадра и повтор кадра (blend = 0).
         const val FRAGMENT = """
 precision mediump float;
 uniform sampler2D uTexA;
@@ -63,6 +63,35 @@ void main() {
 """
     }
 
+    // Промежуточный кадр по оптическому потоку. Поток F: cur(uv) ≈ prev(uv - F).
+    // A = prev(uv - t*Ff), B = cur(uv - (1-t)*Fb) (Fb — поток от cur к prev, Fb ≈ -Ff).
+    // Вес выборки падает там, где прямой и обратный потоки не сходятся (перекрытие).
+    private fun flowFragment() = """
+precision highp float;
+""" + FlowEstimator.DECODE_GLSL + """
+uniform sampler2D uPrev;
+uniform sampler2D uCur;
+uniform sampler2D uFf;
+uniform sampler2D uFb;
+uniform float uT;
+uniform float uBlend;
+varying vec2 vTexCoord;
+void main() {
+  vec2 uv = vTexCoord;
+  vec2 ff = vcFlow(uFf, uv);
+  vec2 fb = vcFlow(uFb, uv);
+  vec4 a = texture2D(uPrev, uv - uT * ff);
+  vec4 b = texture2D(uCur, uv - (1.0 - uT) * fb);
+  // Проверка согласованности: поток туда-обратно должен давать ноль.
+  float eA = length(ff + vcFlow(uFb, uv - ff));
+  float eB = length(fb + vcFlow(uFf, uv - fb));
+  float wA = (1.0 - uT) * (1.0 - smoothstep(0.004, 0.03, eA)) + 0.001;
+  float wB = uT * (1.0 - smoothstep(0.004, 0.03, eB)) + 0.001;
+  vec4 fl = (a * wA + b * wB) / (wA + wB);
+  gl_FragColor = mix(texture2D(uPrev, uv), fl, uBlend);
+}
+"""
+
     private class Out(val info: GlTextureInfo) { var free = true }
 
     private var inputListener: GlShaderProgram.InputListener = object : GlShaderProgram.InputListener {}
@@ -71,6 +100,12 @@ void main() {
     private var errorListener = GlShaderProgram.ErrorListener { }
 
     private var program: GlProgram? = null
+    private var flowProgram: GlProgram? = null
+    private var estimator: FlowEstimator? = null
+    // Свои копии потоков (оценщик может переиспользовать одну текстуру): вперёд и назад.
+    private var ffTex: GlTextureInfo? = null
+    private var fbTex: GlTextureInfo? = null
+    private var flowReady = false
     private var width = 0
     private var height = 0
 
@@ -84,7 +119,8 @@ void main() {
 
     // Задание: времена и коэффициенты по порядку; последний элемент — сам кадр.
     private var jobTimes = LongArray(0)
-    private var jobMix = FloatArray(0)
+    private var jobT = FloatArray(0)
+    private var jobBlend = FloatArray(0)
     private var jobPos = 0
     private var jobActive = false
     private var endPending = false
@@ -117,14 +153,20 @@ void main() {
                 k = ((gap * fps / 1_000_000.0).roundToInt() - 1).coerceIn(0, MAX_INSERT)
             }
             jobTimes = LongArray(k + 1)
-            jobMix = FloatArray(k + 1)
+            jobT = FloatArray(k + 1)
+            jobBlend = FloatArray(k + 1)
             for (j in 1..k) {
                 val f = j / (k + 1f)
                 jobTimes[j - 1] = prevTimeUs + (gap * f).toLong()
-                jobMix[j - 1] = f * blend(jobTimes[j - 1]).coerceIn(0f, 1f)
+                jobT[j - 1] = f
+                jobBlend[j - 1] = blend(jobTimes[j - 1]).coerceIn(0f, 1f)
             }
             jobTimes[k] = presentationTimeUs
-            jobMix[k] = 1f
+            jobT[k] = 1f
+            jobBlend[k] = 1f
+            // Поток считаем один раз на промежуток и только если плавность нужна.
+            flowReady = false
+            if (k > 0 && hasPrev && jobBlend.take(k).any { it > 0.01f }) computeFlows(glObjectsProvider)
             jobPos = 0
             jobActive = true
             prevTimeUs = presentationTimeUs
@@ -144,7 +186,8 @@ void main() {
                 val isFinal = jobPos == jobTimes.size - 1
                 // Промежуточные: prev -> cur; финальный: просто cur.
                 if (isFinal || !hasPrev) drawMix(cur!!.texId, cur!!.texId, 1f)
-                else drawMix(prev!!.texId, cur!!.texId, jobMix[jobPos])
+                else if (flowReady && jobBlend[jobPos] > 0.01f) drawFlow(jobT[jobPos], jobBlend[jobPos])
+                else drawMix(prev!!.texId, prev!!.texId, 1f) // повтор кадра
                 outputListener.onOutputFrameAvailable(o.info, jobTimes[jobPos])
                 jobPos++
             }
@@ -179,6 +222,7 @@ void main() {
         jobActive = false
         endPending = false
         hasPrev = false
+        flowReady = false
         inputListener.onFlush()
         inputListener.onReadyToAcceptInputFrame()
     }
@@ -191,6 +235,12 @@ void main() {
             prev = null; cur = null
             program?.delete()
             program = null
+            flowProgram?.delete()
+            flowProgram = null
+            ffTex?.release(); fbTex?.release()
+            ffTex = null; fbTex = null
+            estimator?.release()
+            estimator = null
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e)
         }
@@ -208,6 +258,44 @@ void main() {
         cur = newTexture(p)
         repeat(POOL) { outs += Out(newTexture(p)) }
         hasPrev = false
+        flowReady = false
+    }
+
+    /** Поток вперёд (prev→cur) и назад (cur→prev), копируем в свои текстуры. */
+    private fun computeFlows(p: GlObjectsProvider) {
+        val est = estimator ?: FlowEstimator().also { estimator = it }
+        val fwdSrc = est.estimate(prev!!.texId, cur!!.texId, width, height)
+        val fw2 = est.flowWidth; val fh2 = est.flowHeight
+        if (ffTex == null || fw2 != ffTexW || fh2 != ffTexH) {
+            ffTex?.release(); fbTex?.release()
+            ffTex = p.createBuffersForTexture(GlUtil.createTexture(fw2, fh2, true), fw2, fh2)
+            fbTex = p.createBuffersForTexture(GlUtil.createTexture(fw2, fh2, true), fw2, fh2)
+            ffTexW = fw2; ffTexH = fh2
+        }
+        GlUtil.focusFramebufferUsingCurrentContext(ffTex!!.fboId, fw2, fh2)
+        drawMix(fwdSrc, fwdSrc, 1f)
+        val bwdSrc = est.estimate(cur!!.texId, prev!!.texId, width, height)
+        GlUtil.focusFramebufferUsingCurrentContext(fbTex!!.fboId, fw2, fh2)
+        drawMix(bwdSrc, bwdSrc, 1f)
+        flowReady = true
+    }
+    private var ffTexW = 0
+    private var ffTexH = 0
+
+    /** Промежуточный кадр в текущий фреймбуфер (после computeFlows). */
+    private fun drawFlow(t: Float, b: Float) {
+        val g = flowProgram ?: GlProgram(VERTEX, flowFragment()).also { flowProgram = it }
+        g.use()
+        g.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+        g.setSamplerTexIdUniform("uPrev", prev!!.texId, 0)
+        g.setSamplerTexIdUniform("uCur", cur!!.texId, 1)
+        g.setSamplerTexIdUniform("uFf", ffTex!!.texId, 2)
+        g.setSamplerTexIdUniform("uFb", fbTex!!.texId, 3)
+        g.setFloatUniform("uT", t)
+        g.setFloatUniform("uBlend", b)
+        g.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GlUtil.checkGlError()
     }
 
     private fun newTexture(p: GlObjectsProvider): GlTextureInfo =

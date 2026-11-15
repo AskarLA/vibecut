@@ -1,5 +1,6 @@
 package com.vibecut.app.ui
 
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -187,7 +188,13 @@ private fun DrawScope.tpDrawPreview(box: Rect, type: TransitionType?, t: Float) 
                 tpDrawClip(box, p < 0.5f, TrFrame.NONE)
             } else {
                 val seed = (t * TP_CYCLE_MS / 40f).toLong()
-                if (p < 0.5f) tpDrawClip(box, true, Transitions.half(type, true, p * 2f, seed))
+                if (type.isDissolve) {
+                    // Растворение: B снизу, A сверху тает — оба «клипа» видны одновременно.
+                    tpDrawClip(box, false, Transitions.half(type, false, p, seed))
+                    drawContext.canvas.saveLayer(box, Paint().apply { alpha = Transitions.dissolveAlpha((p * 1000).toLong(), 1000L) })
+                    tpDrawClip(box, true, TrFrame.NONE)
+                    drawContext.canvas.restore()
+                } else if (p < 0.5f) tpDrawClip(box, true, Transitions.half(type, true, p * 2f, seed))
                 else tpDrawClip(box, false, Transitions.half(type, false, (p - 0.5f) * 2f, seed))
             }
         }

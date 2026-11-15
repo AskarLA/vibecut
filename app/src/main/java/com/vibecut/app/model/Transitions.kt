@@ -38,10 +38,12 @@ object Transitions {
         var outF: TrFrame? = null
 
         clips.getOrNull(i - 1)?.transitionOut?.let { t ->
-            val h = halfMs(t, len)
+            // У растворения «половина» на новом клипе длится всё наложение.
+            val h = if (t.type.isDissolve) dissolveMs(clips, i - 1) else halfMs(t, len)
             if (h > 0 && clipMs < h) inF = half(t.type, false, clipMs.coerceAtLeast(0L).toFloat() / h, clipMs)
         }
-        if (i < clips.lastIndex) clips[i].transitionOut?.let { t ->
+        // Растворение не трогает конец старого клипа: он продолжается поверх нового.
+        if (i < clips.lastIndex) clips[i].transitionOut?.takeUnless { it.type.isDissolve }?.let { t ->
             val h = halfMs(t, len)
             if (h > 0 && clipMs > len - h) outF = half(t.type, true, (clipMs - (len - h)).toFloat() / h, clipMs)
         }
@@ -54,6 +56,47 @@ object Transitions {
             else -> combine(a, b)
         }
     }
+
+    /**
+     * Длина растворения на стыке после клипа i: не больше половины следующего клипа и не больше
+     * «хвоста» исходника клипа i — наложение показывает кадры ПОСЛЕ точки склейки, их должно хватить.
+     */
+    fun dissolveMs(clips: List<Clip>, i: Int): Long {
+        val t = clips.getOrNull(i)?.transitionOut ?: return 0L
+        if (!t.type.isDissolve) return 0L
+        val c = clips[i]
+        val next = clips.getOrNull(i + 1) ?: return 0L
+        return minOf(t.durationMs, next.lengthMs / 2, c.sourceMs - c.endMs).coerceAtLeast(0L)
+    }
+
+    /** Непрозрачность наложения старого клипа через tMs после стыка: 1 на стыке, 0 к концу растворения. */
+    fun dissolveAlpha(tMs: Long, durationMs: Long): Float =
+        if (durationMs <= 0L || tMs >= durationMs) 0f
+        else 1f - Easing.EASE_IN_OUT.apply(tMs.coerceAtLeast(0L).toFloat() / durationMs)
+
+    /**
+     * Окно растворения на шкале проекта: с startMs в течение durationMs поверх клипа cutIndex+1 идёт
+     * продолжение клипа from с srcStartMs исходника (обычная скорость), положение кадра — как в конце from.
+     */
+    data class DissolveWindow(
+        val cutIndex: Int,
+        val startMs: Long,
+        val durationMs: Long,
+        val from: Clip,
+        val srcStartMs: Long,
+        val motion: Transform,
+    )
+
+    /** Все окна растворения дорожки; starts — начала клипов на шкале проекта. */
+    fun dissolveWindows(clips: List<Clip>, starts: List<Long>, beatsMs: List<Long>): List<DissolveWindow> =
+        clips.indices.mapNotNull { i ->
+            val d = dissolveMs(clips, i)
+            if (d <= 0L) null
+            else {
+                val c = clips[i]
+                DissolveWindow(i, starts[i + 1], d, c, c.endMs, c.transformAt(c.lengthMs, starts[i], beatsMs))
+            }
+        }
 
     /** Две половины в одном клипе (короткий клип): сдвиги складываем, остальное — максимум. */
     private fun combine(a: TrFrame, b: TrFrame): TrFrame {
@@ -115,6 +158,9 @@ object Transitions {
                 rgb = s, glitch = s, seed = seed,
             )
             TransitionType.BLUR -> TrFrame(blur = s)
+            // Растворение делает наложение, а не шейдер; «с наездом» — новый клип мягко подъезжает.
+            TransitionType.DISSOLVE -> TrFrame.NONE
+            TransitionType.DISSOLVE_ZOOM -> if (out) TrFrame.NONE else TrFrame(move = Transform(scale = 1f + .12f * s))
             TransitionType.IMPACT ->
                 if (out) TrFrame(move = Transform(scale = 1f + .04f * s)) // A почти не меняется
                 else TrFrame(
