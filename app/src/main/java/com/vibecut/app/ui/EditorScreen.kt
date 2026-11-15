@@ -95,10 +95,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import android.view.TextureView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import com.vibecut.app.audio.BeatAnalyzer
 import com.vibecut.app.export.Exporter
 import com.vibecut.app.model.Clip
@@ -224,10 +224,15 @@ fun EditorScreen(
     }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
+    var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
+            }
+
+            override fun onVideoSizeChanged(size: VideoSize) {
+                videoSize = size
             }
         }
         player.addListener(l)
@@ -346,14 +351,12 @@ fun EditorScreen(
     // ExoPlayer берёт эффекты, только когда включает видео: новый список на работающем плеере
     // не применялся (проверено на эмуляторе). Поэтому после паузы в правках меняем список
     // и перезапускаем плеер с той же позиции — кадр перерисовывается уже с новым цветом.
-    // Рамка превью меняет размер, когда открываются и закрываются панели. На паузе плеер не рисует
-    // новых кадров, и картинка оставалась старого размера в углу. Перерисовываем с задержкой:
-    // видеоповерхность получает новый размер позже, чем Compose.
+    // TextureView не пересоздаёт поверхность при смене размера, но конвейер эффектов на паузе
+    // не перерисовывает кадр под новый размер. Поэтому, когда рамка превью меняет размер
+    // (панели открываются и закрываются), на паузе перезапускаем плеер с той же позиции.
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(previewSize) {
         delay(300)
-        // Перемотки на то же место мало: конвейер эффектов отдаёт кадр старого размера.
-        // Перезапуск плеера с той же позиции заново настраивает вывод под новый размер (проверено на эмуляторе).
         if (!player.isPlaying && player.mediaItemCount > 0) {
             val idx = player.currentMediaItemIndex
             val pos = player.currentPosition
@@ -490,19 +493,24 @@ fun EditorScreen(
                             .clip(RoundedCornerShape(8.dp)).background(Color.Black)
                             // Рамка меняет размер, когда открываются и закрываются панели. На паузе плеер
                             // не рисует новых кадров, и картинка оставалась старого размера в углу — перерисовываем.
-                            .onSizeChanged { previewSize = it }
                     ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                                    this.player = player
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize().previewTransform(motion)
-                        )
+                        // TextureView, а не SurfaceView: при смене размера превью (панели открываются
+                        // и закрываются) поверхность не пересоздаётся, кадр просто масштабируется.
+                        // С SurfaceView кадр на паузе оставался старого размера, а ExoPlayer ждал
+                        // отключения поверхности на главном потоке — на слабом телефоне это давало ANR.
+                        // Media3 сам поворачивает кадр по метаданным файла — берём размер как есть.
+                        val w = videoSize.width
+                        val h = videoSize.height
+                        val ar = if (w > 0 && h > 0) w * videoSize.pixelWidthHeightRatio / h else 9f / 16f
+                        // Вписываем видео в рамку 9:16: шире рамки — по ширине, уже — по высоте.
+                        val fit = if (ar >= 9f / 16f) Modifier.fillMaxWidth().aspectRatio(ar)
+                        else Modifier.fillMaxHeight().aspectRatio(ar, matchHeightConstraintsFirst = true)
+                        Box(Modifier.fillMaxSize().onSizeChanged { previewSize = it }.previewTransform(motion), contentAlignment = Alignment.Center) {
+                            AndroidView(
+                                factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
+                                modifier = fit
+                            )
+                        }
                         TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize())
                     }
                 }
