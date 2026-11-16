@@ -78,8 +78,8 @@ fun HomeScreen(
             Text("Vibe", color = VC.Fg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
             Text("Cut", color = VC.Lime, fontSize = 23.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            // PRO: у бесплатных — вход на экран подписки, у подписчиков — значок.
-            Row(
+            // PRO: у бесплатных — вход на экран подписки, у подписчиков — значок. Пока PRO выключен — кнопки нет.
+            if (com.vibecut.app.Features.PRO_ENABLED) Row(
                 Modifier.height(36.dp).clip(RoundedCornerShape(50))
                     .border(1.dp, VC.Lime.copy(alpha = .6f), RoundedCornerShape(50))
                     .clickable { onOpenPro() }.padding(horizontal = 14.dp),

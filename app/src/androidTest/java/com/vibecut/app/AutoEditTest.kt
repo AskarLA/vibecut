@@ -76,5 +76,7 @@ class AutoEditTest {
         val back = store.load(created.id)!!.music!!
         assertEquals(m.beats, back.beats)
         assertEquals(BeatMode.STRONG, back.beatMode)
+        // Тестовый проект не должен оставаться в «Моих проектах».
+        store.delete(created.id)
     }
 }

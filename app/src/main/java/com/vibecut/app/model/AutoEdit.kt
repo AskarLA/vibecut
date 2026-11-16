@@ -87,12 +87,16 @@ object AutoEdit {
         // Границы кусков: каждый pace-й бит внутри (0, total).
         val beats = music.beatsMs.map { it - music.startMs }.filter { it > 0 && it < total }
         val grid = if (beats.size >= 2) beats else generateSequence(500L) { it + 500 }.takeWhile { it < total }.toList()
-        val cutsAll = grid.filterIndexed { i, _ -> i % pace.beatsPerCut == 0 }
+        val downs = music.beats.filter { it.downbeat }.map { it.ms - music.startMs }.toHashSet()
+        // Счёт разрезов начинаем с той фазы, при которой больше разрезов попадает на сильные доли:
+        // иначе при сдвинутой песне каждый 4-й бит мог ни разу не совпасть с сильной долей.
+        val n = pace.beatsPerCut
+        val phase = (0 until n).maxByOrNull { ph -> grid.filterIndexed { i, _ -> i % n == ph }.count { it in downs } } ?: 0
+        val cutsAll = grid.filterIndexed { i, _ -> i % n == phase }
         val bounds = ArrayList<Long>().apply { add(0L) }
         for (t in cutsAll) if (t - bounds.last() >= Clip.MIN_MS && total - t >= Clip.MIN_MS) bounds.add(t)
         bounds.add(total)
 
-        val downs = music.beats.filter { it.downbeat }.map { it.ms - music.startMs }.toHashSet()
         val used = List(sources.size) { ArrayList<LongRange>() }
         val out = ArrayList<Clip>()
         var trIdx = 0

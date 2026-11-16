@@ -26,7 +26,7 @@ import com.vibecut.app.model.Music
 
 /** Блок «Автобит» внутри панели музыки: режим меток, ручная метка, пересчёт. */
 @Composable
-fun BeatPanel(music: Music, playheadMusicMs: Long, onChange: (Music) -> Unit, onReanalyze: () -> Unit) {
+fun BeatPanel(music: Music, playheadMusicMs: Long, onChange: (Music) -> Unit, onReanalyze: () -> Unit, onBeatsToMarkers: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text("Автобит", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
         Row(
@@ -40,6 +40,11 @@ fun BeatPanel(music: Music, playheadMusicMs: Long, onChange: (Music) -> Unit, on
             BeatButton("◆ Метка у плейхеда", true, Modifier.weight(1f)) { onChange(music.toggleBeatAt(playheadMusicMs)) }
             BeatButton("Пересчитать", false, Modifier.weight(1f)) { onReanalyze() }
         }
+        BeatButton("Биты → маркеры", false, Modifier.fillMaxWidth().padding(top = 8.dp)) { onBeatsToMarkers() }
+        Text(
+            "Каждый бит станет отдельным маркером — их можно править и удалять", color = VC.Mute, fontSize = 11.sp,
+            modifier = Modifier.padding(top = 4.dp)
+        )
         Text(
             "Разрезы и края клипов прилипают к битам", color = VC.Mute, fontSize = 11.sp,
             modifier = Modifier.padding(top = 6.dp)

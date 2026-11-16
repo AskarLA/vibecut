@@ -10,25 +10,43 @@ import com.vibecut.app.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteOrder
-import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
+/** Мост к нативной библиотеке vcwhisper (whisper.cpp). */
+object WhisperNative {
+    fun interface Progress { fun onProgress(percent: Int) }
+
+    init { System.loadLibrary("vcwhisper") }
+
+    /** Загружает модель; 0 — не удалось. */
+    external fun init(modelPath: String): Long
+
+    /**
+     * Плоский массив по 4 строки на слово: startMs, endMs, noSpeechProb, text.
+     * null — ошибка распознавания.
+     */
+    external fun transcribe(ptr: Long, pcm: FloatArray, language: String, threads: Int, cb: Progress?): Array<String>?
+
+    external fun free(ptr: Long)
+}
+
+/** Модель Whisper, вшитая в приложение (assets/whisper/). */
+enum class WhisperModel(val title: String, val file: String, val sizeMb: Int) {
+    FAST("Быстрая", "ggml-base-q5_1.bin", 57),
+    ACCURATE("Точная", "ggml-small-q5_1.bin", 181),
+}
+
 /**
- * Автосубтитры: распознавание речи на телефоне (Vosk), без серверов.
- * Интернет нужен только один раз — скачать языковую модель.
+ * Автосубтитры: распознавание речи на телефоне (Whisper через whisper.cpp), без серверов и интернета.
  */
 object Subtitles {
-    private const val MODEL_NAME = "vosk-model-small-ru-0.22"
-    private const val MODEL_URL = "https://alphacephei.com/vosk/models/$MODEL_NAME.zip"
     private const val RATE = 16_000
+    private const val CHUNK_MS = 30_000L
+    private const val OVERLAP_MS = 1_000L
+    private const val NO_SPEECH_MAX = 0.6f
 
     // Правила разбиения слов на строки.
     private const val MAX_WORDS = 6
@@ -40,130 +58,190 @@ object Subtitles {
 
     private class Word(val startMs: Long, val endMs: Long, val text: String)
 
-    private fun modelDir(context: Context) = File(context.filesDir, "vosk/$MODEL_NAME")
+    private fun localFile(context: Context, model: WhisperModel) = File(File(context.filesDir, "whisper"), model.file)
 
-    /** Модель считается готовой, если распаковано главное содержимое. */
-    fun isModelReady(context: Context): Boolean = File(modelDir(context), "am/final.mdl").isFile
+    /** Модель вшита в APK: готова, если asset на месте. */
+    fun isModelReady(context: Context, model: WhisperModel = WhisperModel.FAST): Boolean =
+        try { context.assets.open("whisper/${model.file}").close(); true } catch (_: Exception) { false }
 
-    /** Скачивает и распаковывает модель. Ошибки — исключением с понятным текстом. */
-    suspend fun downloadModel(context: Context, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
-        val root = File(context.filesDir, "vosk").apply { mkdirs() }
-        val part = File(root, "$MODEL_NAME.zip.part")
-        val tmp = File(root, "$MODEL_NAME.tmp")
+    /** Whisper нужен реальный путь: один раз копируем asset в filesDir. */
+    private suspend fun prepareModel(context: Context, model: WhisperModel, onProgress: (Float) -> Unit): File {
+        val dest = localFile(context, model)
+        val total = try {
+            context.assets.openFd("whisper/${model.file}").use { it.length }
+        } catch (_: Exception) { -1L }
+        if (dest.isFile && dest.length() > 0 && (total <= 0 || dest.length() == total)) return dest
+        dest.parentFile?.mkdirs()
+        val part = File(dest.path + ".part")
         try {
-            try {
-                val conn = URL(MODEL_URL).openConnection() as HttpURLConnection
-                conn.connectTimeout = 15_000
-                conn.readTimeout = 30_000
-                conn.instanceFollowRedirects = true
-                if (conn.responseCode != 200) error("Сервер ответил кодом ${conn.responseCode}")
-                val total = conn.contentLengthLong
-                conn.inputStream.use { input ->
-                    FileOutputStream(part).use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var done = 0L
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            done += n
-                            // Скачивание — 90% пути, остальное — распаковка.
-                            if (total > 0) onProgress(0.9f * (done.toFloat() / total).coerceIn(0f, 1f))
-                        }
-                    }
-                }
-            } catch (e: java.io.IOException) {
-                throw IllegalStateException("Не удалось скачать модель. Проверьте интернет и повторите", e)
-            }
-
-            tmp.deleteRecursively()
-            tmp.mkdirs()
-            try {
-                ZipInputStream(part.inputStream().buffered()).use { zip ->
-                    val buf = ByteArray(64 * 1024)
-                    var entry = zip.nextEntry
-                    var n = 0
-                    while (entry != null) {
+            context.assets.open("whisper/${model.file}").use { input ->
+                FileOutputStream(part).use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    var done = 0L
+                    while (true) {
                         coroutineContext.ensureActive()
-                        val target = File(tmp, entry.name)
-                        // Защита от выхода за пределы папки.
-                        if (!target.canonicalPath.startsWith(tmp.canonicalPath + File.separator)) {
-                            error("Повреждённый архив модели")
-                        }
-                        if (entry.isDirectory) target.mkdirs() else {
-                            target.parentFile?.mkdirs()
-                            FileOutputStream(target).use { out ->
-                                while (true) {
-                                    val r = zip.read(buf)
-                                    if (r < 0) break
-                                    out.write(buf, 0, r)
-                                }
-                            }
-                        }
-                        if (++n % 20 == 0) onProgress(0.9f + 0.1f * (n / 400f).coerceAtMost(1f))
-                        entry = zip.nextEntry
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
                     }
                 }
-            } catch (e: java.io.IOException) {
-                throw IllegalStateException("Не удалось распаковать модель. Повторите скачивание", e)
             }
-
-            val unpacked = File(tmp, MODEL_NAME)
-            if (!File(unpacked, "am/final.mdl").isFile) error("Архив модели неполный. Повторите скачивание")
-            val dest = modelDir(context)
-            dest.deleteRecursively()
-            if (!unpacked.renameTo(dest)) error("Не удалось сохранить модель на телефон")
-            onProgress(1f)
+            dest.delete()
+            if (!part.renameTo(dest)) error("Не удалось подготовить модель")
+        } catch (e: java.io.IOException) {
+            throw IllegalStateException("Не удалось подготовить модель: нет места на телефоне?", e)
         } finally {
             part.delete()
-            tmp.deleteRecursively()
         }
+        return dest
     }
 
     /**
      * Распознаёт речь клипов в порядке таймлайна и возвращает строки субтитров со временем проекта.
      * Звук клипа читается по исходному времени, в проектное оно переводится через outOffsetAt (кривая скорости).
      */
-    suspend fun recognize(context: Context, clips: List<Clip>, onProgress: (Float) -> Unit): List<SubLine> =
-        withContext(Dispatchers.IO) {
-            if (!isModelReady(context)) error("Языковая модель не скачана")
-            val starts = Track.starts(clips)
-            val words = ArrayList<Word>()
-            val model = try {
-                Model(modelDir(context).absolutePath)
-            } catch (e: Exception) {
-                throw IllegalStateException("Не удалось загрузить языковую модель. Скачайте её заново", e)
-            }
-            try {
-                clips.forEachIndexed { i, clip ->
-                    coroutineContext.ensureActive()
-                    val base = i.toFloat() / clips.size
-                    val span = 1f / clips.size
-                    recognizeClip(context, model, clip, starts[i], words) { p -> onProgress(base + span * p) }
-                }
-            } finally {
-                model.close()
-            }
-            onProgress(1f)
-            group(words)
-        }
-
-    /** Один клип: декодируем звук куска, приводим к 16 кГц моно и кормим Vosk. */
-    private suspend fun recognizeClip(
+    suspend fun recognize(
         context: Context,
-        model: Model,
-        clip: Clip,
-        clipStartMs: Long,
-        out: MutableList<Word>,
+        clips: List<Clip>,
         onProgress: (Float) -> Unit,
+        model: WhisperModel = WhisperModel.FAST,
+    ): List<SubLine> = withContext(Dispatchers.IO) {
+        if (!isModelReady(context, model)) error("Языковая модель не найдена в приложении")
+        val file = prepareModel(context, model) { onProgress(0.05f * it) }
+        val starts = Track.starts(clips)
+        val words = ArrayList<Word>()
+        val ptr = WhisperNative.init(file.absolutePath)
+        if (ptr == 0L) {
+            file.delete() // возможно, файл повреждён: в следующий раз скопируем заново
+            throw IllegalStateException("Не удалось загрузить языковую модель")
+        }
+        try {
+            val threads = minOf(4, Runtime.getRuntime().availableProcessors()).coerceAtLeast(1)
+            clips.forEachIndexed { i, clip ->
+                coroutineContext.ensureActive()
+                val base = 0.05f + 0.95f * i / clips.size
+                val span = 0.95f / clips.size
+                val pcm = decodeClip(context, clip) { p -> onProgress(base + span * 0.15f * p) }
+                    ?: return@forEachIndexed
+                transcribeClip(ptr, pcm, threads, clip, starts[i], words) { p ->
+                    onProgress(base + span * (0.15f + 0.85f * p))
+                }
+            }
+        } finally {
+            WhisperNative.free(ptr)
+        }
+        onProgress(1f)
+        group(cleanWords(words))
+    }
+
+    /** Окна по 30 с с перекрытием 1 с; слово берём из окна, которому принадлежит его начало (границы — середина перекрытия). */
+    private suspend fun transcribeClip(
+        ptr: Long, pcm: FloatArray, threads: Int, clip: Clip, clipStartMs: Long,
+        out: MutableList<Word>, onProgress: (Float) -> Unit,
     ) {
+        val totalMs = pcm.size * 1000L / RATE
+        val step = CHUNK_MS - OVERLAP_MS
+        var chunkStart = 0L
+        while (chunkStart < totalMs) {
+            coroutineContext.ensureActive()
+            val from = (chunkStart * RATE / 1000).toInt()
+            val to = minOf(pcm.size, ((chunkStart + CHUNK_MS) * RATE / 1000).toInt())
+            val last = chunkStart + CHUNK_MS >= totalMs
+            // Слишком короткий хвост (< 1 с) Whisper не любит, он уже покрыт перекрытием.
+            if (to - from >= RATE) {
+                val ownFrom = if (chunkStart == 0L) 0L else chunkStart + OVERLAP_MS / 2
+                val ownTo = if (last) Long.MAX_VALUE else chunkStart + step + OVERLAP_MS / 2
+                val res = WhisperNative.transcribe(ptr, pcm.copyOfRange(from, to), "ru", threads, null)
+                    ?: throw IllegalStateException("Ошибка распознавания речи")
+                var k = 0
+                while (k + 3 < res.size) {
+                    val s = res[k].toLong() + chunkStart
+                    val e = res[k + 1].toLong() + chunkStart
+                    val ns = res[k + 2].toFloatOrNull() ?: 0f
+                    val text = res[k + 3].trim()
+                    k += 4
+                    if (text.isEmpty() || ns > NO_SPEECH_MAX) continue
+                    if (s < ownFrom || s >= ownTo) continue
+                    // Слова за пределами обрезанного куска отбрасываем.
+                    if (s < 0 || s >= clip.sourceLengthMs) continue
+                    out.add(
+                        Word(
+                            clipStartMs + clip.outOffsetAt(s),
+                            clipStartMs + clip.outOffsetAt(e.coerceIn(s, clip.sourceLengthMs)),
+                            text
+                        )
+                    )
+                }
+            }
+            if (last) break
+            chunkStart += step
+            onProgress((chunkStart.toFloat() / totalMs).coerceIn(0f, 1f))
+        }
+    }
+
+    private val ARTEFACT_PHRASES = listOf(
+        "субтитры сделал", "субтитры создавал", "субтитры подготов", "редактор субтитров",
+        "продолжение следует", "спасибо за просмотр", "подписывайтесь на канал", "dimatorzok",
+    )
+
+    private fun key(w: Word) = w.text.lowercase().filter { it.isLetterOrDigit() }
+
+    /** Убираем скобочные пометки ([музыка], (смех)), одинокую пунктуацию, зацикливания и известные галлюцинации. */
+    private fun cleanWords(words: List<Word>): List<Word> {
+        val res = ArrayList<Word>()
+        var inBracket = false
+        for (w in words.sortedBy { it.startMs }) {
+            val t = w.text
+            if (inBracket) {
+                if (t.endsWith("]") || t.endsWith(")") || t.endsWith("*") || t.endsWith("♪")) inBracket = false
+                continue
+            }
+            if (t.startsWith("[") || t.startsWith("(") || t.startsWith("*") || t.startsWith("♪")) {
+                val closed = t.length > 1 && (t.endsWith("]") || t.endsWith(")") || t.endsWith("*") || t.endsWith("♪"))
+                if (!closed) inBracket = true
+                continue
+            }
+            if (t.none { it.isLetterOrDigit() }) {
+                // Пунктуация приклеивается к предыдущему слову.
+                res.lastOrNull()?.let { p -> res[res.size - 1] = Word(p.startMs, p.endMs, p.text + t) }
+                continue
+            }
+            res.add(Word(w.startMs, w.endMs, t))
+        }
+        // Одно слово ≥ 3 раз подряд — зацикливание Whisper на тишине; короткий повтор («да да») оставляем.
+        val out = ArrayList<Word>()
+        var i = 0
+        while (i < res.size) {
+            var j = i
+            val k = key(res[i])
+            while (j < res.size && key(res[j]) == k) j++
+            if (j - i < 3) for (x in i until j) out.add(res[x])
+            i = j
+        }
+        // Известные фразы-галлюцинации: убираем до конца предложения.
+        val dead = BooleanArray(out.size)
+        for (x in out.indices) {
+            val win = out.subList(x, minOf(out.size, x + 4)).joinToString(" ") { it.text.lowercase() }
+            if (ARTEFACT_PHRASES.any { win.startsWith(it) }) {
+                for (y in x until out.size) {
+                    dead[y] = true
+                    if (out[y].text.endsWith(".")) break
+                }
+            }
+        }
+        return out.filterIndexed { idx, _ -> !dead[idx] }
+    }
+
+    /** Один клип → моно float 16 кГц (кусок от startMs до endMs). Null — у клипа нет звука. */
+    private suspend fun decodeClip(context: Context, clip: Clip, onProgress: (Float) -> Unit): FloatArray? {
         val ex = MediaExtractor()
         try {
             ex.setDataSource(context, clip.uri, null)
             val track = (0 until ex.trackCount).firstOrNull {
                 ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return // у клипа нет звука — пропускаем
+            } ?: return null
             ex.selectTrack(track)
             ex.seekTo(clip.startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val inFmt = ex.getTrackFormat(track)
@@ -171,41 +249,22 @@ object Subtitles {
             var channels = inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
 
             val codec = MediaCodec.createDecoderByType(inFmt.getString(MediaFormat.KEY_MIME)!!)
-            val rec = Recognizer(model, RATE.toFloat())
             try {
-                rec.setWords(true)
                 codec.configure(inFmt, null, null, 0)
                 codec.start()
 
-                val chunk = ShortArray(RATE / 5) // ~0.2 с
-                var chunkN = 0
-                // Поток начинается с ближайшего ключевого кадра до startMs: сдвиг потока относительно куска.
+                var buf = FloatArray(RATE * 30)
+                var count = 0
+                // Время клипа = время потока + baseMs: поток начинается с ключевого кадра до startMs.
+                // Сэмплы потока до startMs отбрасываем, чтобы индекс буфера = время клипа.
                 var baseMs = 0L
                 var baseSet = false
+                var skip = 0L // сколько 16к-сэмплов в начале потока лежит до начала клипа
+                var emitted = 0L
                 // Состояние линейного ресемплера.
                 var pos = 0.0
                 var prev = 0f
                 var step = sampleRate.toDouble() / RATE
-
-                // Время в потоке Vosk (с) → смещение в исходнике → проектное время.
-                fun add(json: String) {
-                    val arr = JSONObject(json).optJSONArray("result") ?: return
-                    for (k in 0 until arr.length()) {
-                        val w = arr.getJSONObject(k)
-                        val text = w.optString("word").trim()
-                        if (text.isEmpty()) continue
-                        val s = ((w.getDouble("start") * 1000).toLong() + baseMs).coerceAtLeast(0L)
-                        val e = ((w.getDouble("end") * 1000).toLong() + baseMs).coerceAtLeast(0L)
-                        // Слова за пределами обрезанного куска отбрасываем.
-                        if (s >= clip.sourceLengthMs) continue
-                        out.add(Word(clipStartMs + clip.outOffsetAt(s), clipStartMs + clip.outOffsetAt(e.coerceAtMost(clip.sourceLengthMs)), text))
-                    }
-                }
-
-                fun flush(len: Int) {
-                    if (len <= 0) return
-                    if (rec.acceptWaveForm(chunk, len)) add(rec.result)
-                }
 
                 val info = MediaCodec.BufferInfo()
                 val endUs = clip.endMs * 1000
@@ -217,8 +276,8 @@ object Subtitles {
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
-                            val buf = codec.getInputBuffer(inIdx)!!
-                            val n = ex.readSampleData(buf, 0)
+                            val ib = codec.getInputBuffer(inIdx)!!
+                            val n = ex.readSampleData(ib, 0)
                             val t = ex.sampleTime
                             if (n < 0 || t > endUs) {
                                 codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -241,6 +300,7 @@ object Subtitles {
                         outIdx >= 0 -> {
                             if (!baseSet && info.size > 0) {
                                 baseMs = info.presentationTimeUs / 1000 - clip.startMs
+                                skip = if (baseMs < 0) -baseMs * RATE / 1000 else 0L
                                 baseSet = true
                             }
                             val ob = codec.getOutputBuffer(outIdx)!!
@@ -248,12 +308,12 @@ object Subtitles {
                             ob.limit(info.offset + info.size)
                             val pcm = ob.order(ByteOrder.nativeOrder()).asShortBuffer()
                             val frames = pcm.remaining() / channels
-                            // Сводим каналы в моно.
+                            // Сводим каналы в моно, диапазон -1..1.
                             val mono = FloatArray(frames)
                             for (f in 0 until frames) {
                                 var s = 0
                                 for (c in 0 until channels) s += pcm.get()
-                                mono[f] = s.toFloat() / channels
+                                mono[f] = s.toFloat() / channels / 32768f
                             }
                             // Линейная интерполяция до 16 кГц; pos — позиция в этом буфере, -1 — прошлый сэмпл.
                             while (pos < frames - 1) {
@@ -261,9 +321,9 @@ object Subtitles {
                                 val a = if (idx < 0) prev else mono[idx]
                                 val b = mono[idx + 1]
                                 val v = a + (b - a) * (pos - idx).toFloat()
-                                chunk[chunkN++] = v.toInt().coerceIn(-32768, 32767).toShort()
-                                if (chunkN == chunk.size) {
-                                    flush(chunkN); chunkN = 0
+                                if (emitted++ >= skip) {
+                                    if (count == buf.size) buf = buf.copyOf(buf.size * 2)
+                                    buf[count++] = v
                                 }
                                 pos += step
                             }
@@ -276,10 +336,10 @@ object Subtitles {
                         }
                     }
                 }
-                flush(chunkN)
-                add(rec.finalResult)
+                // Если поток начался позже startMs, заполняем начало тишиной, чтобы время не поехало.
+                val lead = if (baseMs > 0) (baseMs * RATE / 1000).toInt() else 0
+                return if (count == 0) null else FloatArray(lead + count).also { System.arraycopy(buf, 0, it, lead, count) }
             } finally {
-                rec.close()
                 try { codec.stop() } catch (_: Exception) {}
                 codec.release()
             }

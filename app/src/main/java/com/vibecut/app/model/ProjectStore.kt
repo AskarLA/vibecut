@@ -25,6 +25,8 @@ data class Project(
     val grade: ColorGrade = ColorGrade.NEUTRAL,
     /** Видео на слоях над основной дорожкой. */
     val overlays: List<OverlayClip> = emptyList(),
+    /** Маркеры на шкале. */
+    val markers: List<Marker> = emptyList(),
 )
 
 /**
@@ -84,6 +86,9 @@ class ProjectStore(context: Context) {
                 grade = o.optJSONObject("grade")?.let { gradeFromJson(it) } ?: ColorGrade.NEUTRAL,
                 // Старые файлы без слоёв — пустой список.
                 overlays = o.optJSONArray("overlays")?.objects()?.map { overlayFromJson(it) } ?: emptyList(),
+                markers = o.optJSONArray("markers")?.objects()?.map { m ->
+                    Marker(Clip.nextId(), m.getLong("ms"), m.optInt("c", 0), m.optString("l", ""))
+                } ?: emptyList(),
             )
         } catch (e: Exception) {
             null
@@ -197,6 +202,11 @@ class ProjectStore(context: Context) {
         put("texts", JSONArray().also { a -> p.texts.forEach { a.put(textToJson(it)) } })
         if (!p.grade.isNeutral) put("grade", gradeToJson(p.grade))
         if (p.overlays.isNotEmpty()) put("overlays", JSONArray().also { a -> p.overlays.forEach { a.put(overlayToJson(it)) } })
+        if (p.markers.isNotEmpty()) put("markers", JSONArray().also { a ->
+            p.markers.forEach { m ->
+                a.put(JSONObject().put("id", m.id).put("ms", m.ms).put("c", m.color).put("l", m.label))
+            }
+        })
     }
 
     private fun overlayToJson(c: OverlayClip) = JSONObject().apply {

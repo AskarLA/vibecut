@@ -1,6 +1,7 @@
 package com.vibecut.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,11 +30,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibecut.app.audio.Subtitles
+import com.vibecut.app.audio.WhisperModel
 
 /** Состояние панели «Автосубтитры». */
 sealed interface SubtitlesUiState {
-    object NeedModel : SubtitlesUiState
-    data class Downloading(val p: Float) : SubtitlesUiState
     object Ready : SubtitlesUiState
     data class Working(val p: Float) : SubtitlesUiState
     data class Result(val lines: List<Subtitles.SubLine>) : SubtitlesUiState
@@ -46,7 +46,8 @@ private val SbRed = Color(0xFFFF5252)
 @Composable
 fun SubtitlesPanel(
     state: SubtitlesUiState,
-    onDownload: () -> Unit,
+    model: WhisperModel,
+    onModelChange: (WhisperModel) -> Unit,
     onRecognize: () -> Unit,
     onApply: (List<Subtitles.SubLine>) -> Unit,
     onDone: () -> Unit,
@@ -68,19 +69,16 @@ fun SubtitlesPanel(
         }
 
         when (state) {
-            SubtitlesUiState.NeedModel -> {
-                SbHint("Распознавание работает на телефоне, без интернета. Нужно один раз скачать языковую модель (~45 МБ)")
-                SbButton("Скачать модель", onDownload)
-            }
-            is SubtitlesUiState.Downloading -> SbProgress("Скачивание модели…", state.p)
             SubtitlesUiState.Ready -> {
-                SbHint("Распознаем речь из клипов на дорожке. На длинном видео это займёт время")
+                SbHint("Речь распознаётся на телефоне, без интернета. На длинном видео это займёт время")
+                SbModelPicker(model, onModelChange)
                 SbButton("Распознать речь", onRecognize)
             }
             is SubtitlesUiState.Working -> SbProgress("Распознаём речь…", state.p)
             is SubtitlesUiState.Result -> SbResult(state.lines, onApply)
             is SubtitlesUiState.Failed -> {
                 Text(state.message, color = SbRed, fontSize = 13.sp, lineHeight = 18.sp)
+                SbModelPicker(model, onModelChange)
                 SbButton("Повторить", onRecognize)
             }
         }
@@ -90,6 +88,31 @@ fun SubtitlesPanel(
 @Composable
 private fun SbHint(text: String) {
     Text(text, color = VC.Mute, fontSize = 12.sp, lineHeight = 17.sp)
+}
+
+private fun sbModelHint(m: WhisperModel) = when (m) {
+    WhisperModel.FAST -> "для чистой речи, ~60 МБ"
+    WhisperModel.ACCURATE -> "лучше с музыкой и шумом, ~190 МБ, дольше"
+}
+
+/** Выбор модели: две карточки, выбранная подсвечена лаймом. */
+@Composable
+private fun SbModelPicker(model: WhisperModel, onChange: (WhisperModel) -> Unit) {
+    WhisperModel.values().forEach { m ->
+        val sel = m == model
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
+                .background(VC.Card).border(1.5.dp, if (sel) VC.Lime else VC.Line, RoundedCornerShape(12.dp))
+                .clickable { onChange(m) }.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(m.title, color = if (sel) VC.Lime else VC.Fg, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(sbModelHint(m), color = VC.Mute, fontSize = 12.sp, lineHeight = 16.sp)
+            }
+            if (sel) Text("✓", color = VC.Lime, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+    }
 }
 
 @Composable

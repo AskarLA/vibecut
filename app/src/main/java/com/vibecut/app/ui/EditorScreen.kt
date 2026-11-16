@@ -1,5 +1,10 @@
 package com.vibecut.app.ui
 
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.foundation.layout.heightIn
+import com.vibecut.app.model.Marker
+import com.vibecut.app.model.Markers
+import com.vibecut.app.audio.WhisperModel
 import androidx.compose.material.icons.rounded.MonitorHeart
 import com.vibecut.app.util.Diagnostics
 import androidx.compose.material.icons.rounded.ClosedCaption
@@ -184,6 +189,9 @@ private fun fmtMs(ms: Long): String {
     return "%02d:%02d.%02d".format(m / 60000, m / 1000 % 60, m / 10 % 100)
 }
 
+/** Категории инструментов внизу редактора. */
+private val TOOL_CATEGORIES = listOf("Монтаж", "Аудио", "Текст", "Эффекты", "Цвет")
+
 /** Шаги шкалы времени (мс): берётся самый мелкий, при котором подписи не налезают друг на друга. */
 private val RULER_STEPS = longArrayOf(100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000)
 
@@ -239,9 +247,14 @@ fun EditorScreen(
     // Видео на слоях над основной дорожкой и выбранный слой.
     var overlays by remember { mutableStateOf(project.overlays) }
     var selectedLayer by remember { mutableStateOf<Long?>(null) }
+    // Маркеры на таймлайне и выбранный маркер.
+    var markers by remember { mutableStateOf(project.markers) }
+    var selectedMarker by remember { mutableStateOf<Long?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     // Полный экран: только видео и кнопка Play — чтобы хорошо рассмотреть результат.
     var fullscreen by remember { mutableStateOf(false) }
+    // Открытая категория инструментов внизу редактора.
+    var toolCat by remember { mutableIntStateOf(0) }
     var showDiagnostics by remember { mutableStateOf(false) }
     // Положение ползунка, пока его тянут пальцем (null — ползунок показывает позицию плеера).
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
@@ -269,10 +282,10 @@ fun EditorScreen(
     }
 
     // Автосохранение: через секунду после последней правки, чтобы не писать файл на каждый пиксель ползунка.
-    LaunchedEffect(clips, music, clipVolume, texts, grade, overlays) {
+    LaunchedEffect(clips, music, clipVolume, texts, grade, overlays, markers) {
         val c = clips ?: return@LaunchedEffect
         delay(1000)
-        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays))
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
@@ -446,7 +459,9 @@ fun EditorScreen(
     // Автонарезка: прогресс анализа динамичности клипов (null — не идёт).
     var autoProgress by remember { mutableStateOf<Float?>(null) }
     // Автосубтитры: состояние панели и фоновая работа (скачивание модели, распознавание).
-    var subsState by remember { mutableStateOf<SubtitlesUiState>(SubtitlesUiState.NeedModel) }
+    var subsState by remember { mutableStateOf<SubtitlesUiState>(SubtitlesUiState.Ready) }
+    // Модель Whisper: «Быстрая» или «Точная» — обе встроены в приложение.
+    var subsModel by remember { mutableStateOf(WhisperModel.FAST) }
     var subsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -519,7 +534,10 @@ fun EditorScreen(
     // Набор видов эффектов поменялся (добавили новый вид или убрали последний) — ставим новый список
     // в плеер. Это единственный случай, когда плеер перезапускается ради эффектов.
     LaunchedEffect(totalRaw) {
-        if (clips != null && totalRaw > 0) Layers.clampTo(overlays, totalRaw).let { if (it != overlays) overlays = it }
+        if (clips != null && totalRaw > 0) {
+            Layers.clampTo(overlays, totalRaw).let { if (it != overlays) overlays = it }
+            Markers.clampTo(markers, totalRaw).let { if (it != markers) markers = it }
+        }
     }
     val usedFx = list.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()
     val usedTr = Transitions.any(list)
@@ -609,14 +627,14 @@ fun EditorScreen(
 
     fun split() {
         // Прилипание к ближайшему биту.
-        val near = beats.minByOrNull { abs(it - position) }
+        val near = (beats + markers.map { it.ms }).minByOrNull { abs(it - position) }
         val at = if (near != null && abs(near - position) <= SNAP_MS) near else position
         val next = Track.split(list, at)
         if (next == null) toast = "Поставьте плейхед внутрь клипа, не у самого края"
         else {
             commit(next)
             selected = Track.indexAt(next, at)
-            toast = if (at != position) "Разрез прилип к биту · ${fmtPrecise(at)}" else "Клип разрезан на ${fmt(at)}"
+            toast = if (at != position) "Разрез прилип к метке · ${fmtPrecise(at)}" else "Клип разрезан на ${fmt(at)}"
         }
     }
 
@@ -673,25 +691,8 @@ fun EditorScreen(
 
     fun openSubtitles() {
         player.pause(); selected = -1; selectedText = null
-        if (subsJob == null) subsState = if (Subtitles.isModelReady(context)) SubtitlesUiState.Ready else SubtitlesUiState.NeedModel
+        if (subsJob == null && subsState !is SubtitlesUiState.Result) subsState = SubtitlesUiState.Ready
         animPanel = "subs"
-    }
-
-    fun downloadSubsModel() {
-        subsJob?.cancel()
-        subsJob = scope.launch {
-            try {
-                subsState = SubtitlesUiState.Downloading(0f)
-                withContext(Dispatchers.IO) { Subtitles.downloadModel(context) { p -> scope.launch(Dispatchers.Main) { subsState = SubtitlesUiState.Downloading(p) } } }
-                subsState = SubtitlesUiState.Ready
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                subsState = SubtitlesUiState.Failed(e.message ?: "Не удалось скачать модель")
-            } finally {
-                subsJob = null
-            }
-        }
     }
 
     fun recognizeSubs() {
@@ -702,7 +703,7 @@ fun EditorScreen(
             try {
                 subsState = SubtitlesUiState.Working(0f)
                 val lines = withContext(Dispatchers.Default) {
-                    Subtitles.recognize(context, clipsNow) { p -> scope.launch(Dispatchers.Main) { subsState = SubtitlesUiState.Working(p) } }
+                    Subtitles.recognize(context, clipsNow, { p -> scope.launch(Dispatchers.Main) { subsState = SubtitlesUiState.Working(p) } }, subsModel)
                 }
                 subsState = SubtitlesUiState.Result(lines)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -713,6 +714,16 @@ fun EditorScreen(
                 subsJob = null
             }
         }
+    }
+
+    /**
+     * Прилипание: к маркерам, битам, плейхеду, началу/концу проекта, стыкам клипов и краям слоёв.
+     * Допуск — 100 мс: заметно при перетаскивании, но не мешает ставить точно.
+     */
+    fun snapMs(ms: Long): Long {
+        val targets = markers.map { it.ms } + beats + starts + listOf(0L, totalRaw, position) +
+            overlays.flatMap { listOf(it.atMs, it.endAtMs) }
+        return Markers.snap(ms, targets, 100L)
     }
 
     fun runExport(watermark: Boolean) {
@@ -770,9 +781,10 @@ fun EditorScreen(
             trimming -> trimming = false
             selected == SEL_MUSIC -> selected = -1
             selectedLayer != null -> selectedLayer = null
+            selectedMarker != null -> selectedMarker = null
         }
     }
-    val panelOpen = selectedText != null || animPanel != null || speedBefore != null || trimming || selected == SEL_MUSIC || selectedLayer != null
+    val panelOpen = selectedText != null || animPanel != null || speedBefore != null || trimming || selected == SEL_MUSIC || selectedLayer != null || selectedMarker != null
     // Кнопка «Назад» телефона сначала выходит из полного экрана и закрывает панели, а не весь редактор.
     BackHandler(enabled = fullscreen || panelOpen) { if (fullscreen) fullscreen = false else closePanel() }
 
@@ -1030,61 +1042,109 @@ fun EditorScreen(
                                 }
                             },
                             onLayerTrim = { id, st, en -> overlays = Layers.trim(overlays, id, st, en) },
+                            markers = markers,
+                            selectedMarker = selectedMarker,
+                            onMarkerSelect = { id ->
+                                selected = -1; selectedText = null; selectedLayer = null
+                                selectedMarker = id
+                            },
+                            onMarkerMove = { id, ms -> markers = Markers.move(markers, id, snapMs(ms), totalRaw) },
+                            snap = { ms -> snapMs(ms) },
                             scrubStart = { player.pause(); player.setScrubbingModeEnabled(true) },
                             scrub = { ms -> seekGlobal(ms) },
                             // Встаём точно на кадр под плейхедом; позицию ставим сразу, чтобы таймлайн не дёрнулся назад.
                             scrubEnd = { ms -> player.setScrubbingModeEnabled(false); position = ms; seekGlobal(ms) },
                         )
                     }
+                    // Категории инструментов, как в CapCut: вместо одной длинной ленты — вкладки.
+                    if (sel == null) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TOOL_CATEGORIES.forEachIndexed { i, t ->
+                                val on = toolCat == i
+                                Box(
+                                    Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(50))
+                                        .background(if (on) VC.Lime else Color.Transparent)
+                                        .clickable { toolCat = i }.padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(t, color = if (on) VC.Ink else VC.Mute, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal) }
+                            }
+                        }
+                    }
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (sel == null) {
-                            Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
-                            Tool(Icons.Rounded.Crop, "Правка") {
-                                if (list.isNotEmpty()) selected = Track.indexAt(list, position)
-                            }
-                            Tool(Icons.Rounded.ClosedCaption, "Субтитры") { if (list.isNotEmpty()) openSubtitles() }
-                            Tool(Icons.Rounded.AutoFixHigh, "Автонарезка") {
-                                if (list.isNotEmpty()) { player.pause(); selected = -1; animPanel = "auto" }
-                            }
-                            Tool(Icons.Rounded.Layers, "Слой") {
-                                if (list.isNotEmpty()) { player.pause(); pickLayer.launch(arrayOf("video/*")) }
-                            }
-                            Tool(Icons.Rounded.MusicNote, "Аудио") {
-                                if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
-                            }
-                            Tool(VcIcons.RhombusOutline, "Кадры") {
-                                if (list.isNotEmpty()) {
-                                    player.pause()
-                                    selected = Track.indexAt(list, position)
-                                    animBefore = list; animPanel = "keys"
+                        if (sel == null) when (toolCat) {
+                            // Монтаж
+                            0 -> {
+                                Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
+                                Tool(Icons.Rounded.Crop, "Правка") {
+                                    if (list.isNotEmpty()) selected = Track.indexAt(list, position)
+                                }
+                                Tool(Icons.Rounded.Layers, "Слой") {
+                                    if (list.isNotEmpty()) { player.pause(); pickLayer.launch(arrayOf("video/*")) }
+                                }
+                                Tool(Icons.Rounded.Bookmark, "Маркер") {
+                                    if (list.isNotEmpty()) {
+                                        val before = markers.size
+                                        markers = Markers.add(markers, position)
+                                        toast = if (markers.size > before) "Маркер · ${fmtMs(position)} — нажмите на флажок, чтобы удалить" else "Здесь уже есть маркер"
+                                    }
+                                }
+                                Tool(Icons.Rounded.AutoFixHigh, "Автонарезка") {
+                                    if (list.isNotEmpty()) { player.pause(); selected = -1; animPanel = "auto" }
+                                }
+                                Tool(Icons.Rounded.Speed, "Скорость") {
+                                    if (list.isNotEmpty()) {
+                                        player.pause()
+                                        selected = Track.indexAt(list, position)
+                                        speedBefore = list
+                                    }
                                 }
                             }
-                            Tool(Icons.Rounded.Speed, "Скорость") {
-                                if (list.isNotEmpty()) {
-                                    player.pause()
-                                    selected = Track.indexAt(list, position)
-                                    speedBefore = list
+                            // Аудио
+                            1 -> {
+                                Tool(Icons.Rounded.MusicNote, if (music == null) "Музыка" else "Музыка и биты") {
+                                    if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
+                                }
+                                Tool(Icons.Rounded.ClosedCaption, "Субтитры") { if (list.isNotEmpty()) openSubtitles() }
+                            }
+                            // Текст
+                            2 -> {
+                                Tool(Icons.Rounded.TextFields, "Текст") {
+                                    if (list.isNotEmpty()) {
+                                        player.pause()
+                                        val l = TextLayers.newAt(position, totalRaw)
+                                        texts = texts + l
+                                        selected = -1
+                                        selectedText = l.id
+                                    }
+                                }
+                                Tool(Icons.Rounded.ClosedCaption, "Субтитры") { if (list.isNotEmpty()) openSubtitles() }
+                            }
+                            // Эффекты
+                            3 -> {
+                                Tool(Icons.Rounded.AutoAwesome, "Эффекты") {
+                                    if (list.isNotEmpty()) {
+                                        player.pause()
+                                        selected = Track.indexAt(list, position)
+                                        animBefore = list; animPanel = "fx"
+                                    }
+                                }
+                                Tool(VcIcons.RhombusOutline, "Кадры") {
+                                    if (list.isNotEmpty()) {
+                                        player.pause()
+                                        selected = Track.indexAt(list, position)
+                                        animBefore = list; animPanel = "keys"
+                                    }
                                 }
                             }
-                            Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); selected = -1; animPanel = "grade" }
-                            Tool(Icons.Rounded.TextFields, "Текст") {
-                                if (list.isNotEmpty()) {
-                                    player.pause()
-                                    val l = TextLayers.newAt(position, totalRaw)
-                                    texts = texts + l
-                                    selected = -1
-                                    selectedText = l.id
-                                }
-                            }
-                            Tool(Icons.Rounded.AutoAwesome, "Эффекты") {
-                                if (list.isNotEmpty()) {
-                                    player.pause()
-                                    selected = Track.indexAt(list, position)
-                                    animBefore = list; animPanel = "fx"
-                                }
+                            // Цвет
+                            else -> {
+                                Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); selected = -1; animPanel = "grade" }
                             }
                         } else {
                             Tool(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Mute) { selected = -1 }
@@ -1113,10 +1173,21 @@ fun EditorScreen(
                 BoxPart {
                 // Открытая панель закрывает таймлайн и инструменты, превью остаётся как было.
                 when {
+                    selectedMarker != null && markers.any { it.id == selectedMarker } -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        val mk = markers.first { it.id == selectedMarker }
+                        MarkerPanel(
+                            marker = mk,
+                            onChange = { n -> markers = markers.map { if (it.id == n.id) n else it } },
+                            onDelete = { markers = Markers.remove(markers, mk.id); selectedMarker = null; toast = "Маркер удалён" },
+                            onSeek = { player.pause(); seekGlobal(mk.ms) },
+                            onDone = { selectedMarker = null }
+                        )
+                    }
                     animPanel == "subs" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         SubtitlesPanel(
                             state = subsState,
-                            onDownload = { downloadSubsModel() },
+                            model = subsModel,
+                            onModelChange = { subsModel = it },
                             onRecognize = { recognizeSubs() },
                             onApply = { lines ->
                                 texts = texts + Subtitles.toTextLayers(lines) { TextLayers.nextId() }
@@ -1280,6 +1351,10 @@ fun EditorScreen(
                             onReplace = { pickAudio.launch(arrayOf("audio/*")) },
                             playheadMusicMs = position + m.startMs,
                             onReanalyze = { reanalyzeMusic() },
+                            onBeatsToMarkers = {
+                                markers = Markers.fromBeats(markers, beats)
+                                toast = "Маркеров: ${markers.size} — каждый можно сдвинуть или удалить"
+                            },
                             onDelete = { music = null; selected = -1; toast = "Музыка убрана" },
                             onBack = { selected = -1 }
                         )
@@ -1399,6 +1474,12 @@ private fun Timeline(
     /** Конец перетаскивания слоя: новое время и на сколько дорожек вниз сдвинул палец. */
     onLayerMove: (id: Long, atMs: Long, rowDelta: Int) -> Unit,
     onLayerTrim: (id: Long, startMs: Long, endMs: Long) -> Unit,
+    markers: List<Marker>,
+    selectedMarker: Long?,
+    onMarkerSelect: (Long?) -> Unit,
+    onMarkerMove: (Long, Long) -> Unit,
+    /** Прилипание к маркерам, битам и краям — для слоёв. */
+    snap: (Long) -> Long,
     /** Перемотка пальцем по таймлайну: начало, новая позиция проекта, конец. */
     scrubStart: () -> Unit,
     scrub: (Long) -> Unit,
@@ -1456,6 +1537,8 @@ private fun Timeline(
         Box(Modifier.horizontalScroll(scroll).padding(horizontal = maxWidth / 2)) {
             val width = dpPerMs * total.toFloat() + 60.dp
             Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Флажки маркеров над шкалой: нажать — выбрать (там же удалить), удержать и тянуть — сдвинуть.
+                if (markers.isNotEmpty()) MarkerFlags(markers, dpPerMs, width, selectedMarker, onMarkerSelect, onMarkerMove)
                 // Шкала времени: крупные деления с подписью, между ними мелкие. Шаг зависит от масштаба.
                 val rulerText = rememberTextMeasurer()
                 Canvas(Modifier.width(width).height(18.dp)) {
@@ -1488,7 +1571,7 @@ private fun Timeline(
                 for (r in (Layers.rowCount(layers) - 1) downTo 0) {
                     LayerTrackRow(
                         layers = Layers.row(layers, r), dpPerMs = dpPerMs, totalMs = total, selectedId = selectedLayer,
-                        onSelect = onLayerTap, onMove = onLayerMove, onTrim = onLayerTrim
+                        onSelect = onLayerTap, onMove = onLayerMove, onTrim = onLayerTrim, snap = snap
                     )
                 }
                 // Видео. У выбранного клипа края тянутся пальцем: внутрь — короче, наружу — длиннее,
@@ -1663,11 +1746,13 @@ private fun Timeline(
                     TextTrackRow(texts, selectedText, dpPerMs, total, onTextTap)
                 }
             }
+            // Линии маркеров через все дорожки — видно, что под меткой на каждом слое.
+            if (markers.isNotEmpty()) MarkerLines(markers, dpPerMs, Modifier.matchParentSize())
         }
         // Плейхед неподвижен по центру — двигается таймлайн.
         Box(
             Modifier.align(Alignment.TopCenter).width(2.dp)
-                .height((if (texts.isEmpty()) 134.dp else 168.dp) + 46.dp * Layers.rowCount(layers)).background(VC.Lime)
+                .height((if (texts.isEmpty()) 134.dp else 168.dp) + 46.dp * Layers.rowCount(layers) + (if (markers.isEmpty()) 0.dp else 34.dp)).background(VC.Lime)
         )
     }
 }
@@ -1703,6 +1788,7 @@ private fun MusicPanel(
     onReplace: () -> Unit,
     playheadMusicMs: Long,
     onReanalyze: () -> Unit,
+    onBeatsToMarkers: () -> Unit,
     onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -1724,7 +1810,7 @@ private fun MusicPanel(
             IconButton(onClick = onBack) { Icon(Icons.Rounded.Check, "Готово", tint = VC.Lime) }
         }
         // Автобит песни: режим меток, ручные метки, пересчёт.
-        BeatPanel(music, playheadMusicMs, onMusic, onReanalyze)
+        BeatPanel(music, playheadMusicMs, onMusic, onReanalyze, onBeatsToMarkers)
         LabeledSlider("Громкость музыки", "${(music.volume * 100).toInt()}%", music.volume, 0f..1f, colors) {
             onMusic(music.copy(volume = it))
         }

@@ -1,5 +1,22 @@
 package com.vibecut.app
 
+import com.vibecut.app.util.keepReadAccess
+import com.vibecut.app.audio.BeatAnalyzer
+import com.vibecut.app.model.ColorGrade
+import com.vibecut.app.model.Music
+import com.vibecut.app.model.AutoEdit
+import com.vibecut.app.model.applyTemplate
+import com.vibecut.app.model.EditTemplate
+import com.vibecut.app.ui.DiagnosticsScreen
+import com.vibecut.app.ui.ProfileScreen
+import com.vibecut.app.ui.TemplatesScreen
+import com.vibecut.app.ui.HomeTabBar
+import com.vibecut.app.ui.HomeTab
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.Column
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Bundle
@@ -53,14 +70,16 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        billing = BillingManager(applicationContext).also { it.start() }
+        // Пока PRO выключен, покупки и реклама не запускаются вовсе (реклама грузила телефон в фоне).
+        billing = BillingManager(applicationContext).also { if (Features.PRO_ENABLED) it.start() }
         ads = RewardedAds(applicationContext)
         store = ProjectStore(applicationContext)
 
         setContent {
             VibeCutTheme {
                 val scope = rememberCoroutineScope()
-                val isPro by billing.isPro.collectAsState()
+                val isProBilling by billing.isPro.collectAsState()
+                val isPro = isProBilling || !Features.PRO_ENABLED
                 val offers by billing.offers.collectAsState()
                 val adReady by ads.ready.collectAsState()
                 // Открытый проект переживает поворот экрана и выгрузку из памяти по id.
@@ -70,11 +89,55 @@ class MainActivity : ComponentActivity() {
                 var refresh by remember { mutableIntStateOf(0) }
                 var busy by remember { mutableStateOf(false) }
                 var showPro by rememberSaveable { mutableStateOf(false) }
+                // Вкладки главного экрана и шаблон, для которого выбираются видео и музыка.
+                var tab by rememberSaveable { mutableStateOf(HomeTab.HOME) }
+                var showDiag by remember { mutableStateOf(false) }
+                var pendingTemplate by remember { mutableStateOf<EditTemplate?>(null) }
+                var pendingVideos by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+
+                /** Шаблон: биты песни → автонарезка с переходами и эффектами шаблона → цветовой лук → новый проект. */
+                fun buildFromTemplate(t: EditTemplate, videos: List<android.net.Uri>, song: android.net.Uri) {
+                    busy = true
+                    scope.launch {
+                        val created = try {
+                            withContext(Dispatchers.Default) {
+                                val clips = videos.mapNotNull { Clip.load(applicationContext, it) }
+                                if (clips.isEmpty()) return@withContext null
+                                val r = BeatAnalyzer.analyze(applicationContext, song) { }
+                                val music = Music(song, song.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Музыка", r.durationMs, r.bpm, r.beats, r.envelope)
+                                val profiles = clips.map { AutoEdit.motionProfile(applicationContext, it) }
+                                val edited = applyTemplate(t, clips, profiles, music)
+                                val grade = t.lookName?.let { ColorGrade(look = it) } ?: ColorGrade.NEUTRAL
+                                store.create("${t.title} · ${store.nextName()}", edited).copy(music = music, grade = grade)
+                                    .also { store.save(it, thumbnail(it)) }
+                            }
+                        } catch (e: Exception) {
+                            toast("Шаблон не собрался: ${e.message}")
+                            null
+                        }
+                        busy = false
+                        pendingTemplate = null
+                        if (created != null) { project = created; openId = created.id }
+                        else if (pendingVideos.isNotEmpty()) toast("Не удалось открыть выбранные видео")
+                    }
+                }
+                val pickTemplateMusic = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    val t = pendingTemplate
+                    if (uri == null || t == null) { toast("Шаблону нужна музыка — по ней режется видео"); pendingTemplate = null }
+                    else { applicationContext.keepReadAccess(uri); buildFromTemplate(t, pendingVideos, uri) }
+                }
+                val pickTemplateVideos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)) { uris ->
+                    if (uris.isEmpty()) { pendingTemplate = null; return@rememberLauncherForActivityResult }
+                    uris.forEach { applicationContext.keepReadAccess(it) }
+                    pendingVideos = uris
+                    toast("Теперь выберите музыку")
+                    pickTemplateMusic.launch(arrayOf("audio/*"))
+                }
 
                 LaunchedEffect(Unit) {
                     billing.messages.collect { Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show() }
                 }
-                LaunchedEffect(isPro) { if (!isPro) ads.preload() }
+                LaunchedEffect(isPro) { if (Features.PRO_ENABLED && !isPro) ads.preload() }
 
                 // Список проектов перечитываем при каждом возврате на главную.
                 LaunchedEffect(openId, refresh) {
@@ -108,29 +171,53 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize()) {
                     val p = project
                     when {
-                        openId == null -> HomeScreen(
-                            isPro = isPro,
-                            projects = projects,
-                            onOpenPro = { showPro = true },
-                            onClipsPicked = { uris ->
-                                busy = true
-                                scope.launch {
-                                    // Новый проект создаётся и сохраняется сразу — даже если редактор закроют, он не потеряется.
-                                    val created = withContext(Dispatchers.IO) {
-                                        val clips = uris.mapNotNull { Clip.load(applicationContext, it) }
-                                        if (clips.isEmpty()) null
-                                        else store.create(store.nextName(), clips).also { store.save(it, thumbnail(it)) }
-                                    }
-                                    busy = false
-                                    if (created == null) toast("Не удалось открыть выбранные видео")
-                                    else { project = created; openId = created.id }
+                        openId == null -> Column(Modifier.fillMaxSize().background(VC.Bg)) {
+                            Box(Modifier.weight(1f)) {
+                                when (tab) {
+                                    HomeTab.HOME -> HomeScreen(
+                                        isPro = isPro,
+                                        projects = projects,
+                                        onOpenPro = { showPro = true },
+                                        onClipsPicked = { uris ->
+                                            busy = true
+                                            scope.launch {
+                                                // Новый проект создаётся и сохраняется сразу — даже если редактор закроют, он не потеряется.
+                                                val created = withContext(Dispatchers.IO) {
+                                                    val clips = uris.mapNotNull { Clip.load(applicationContext, it) }
+                                                    if (clips.isEmpty()) null
+                                                    else store.create(store.nextName(), clips).also { store.save(it, thumbnail(it)) }
+                                                }
+                                                busy = false
+                                                if (created == null) toast("Не удалось открыть выбранные видео")
+                                                else { project = created; openId = created.id }
+                                            }
+                                        },
+                                        onOpenProject = { id -> openId = id },
+                                        onRenameProject = { id, name -> io { store.rename(id, name) } },
+                                        onDuplicateProject = { id -> io { store.duplicate(id) } ; toast("Проект продублирован") },
+                                        onDeleteProject = { id -> io { store.delete(id) }; toast("Проект удалён") },
+                                    )
+                                    HomeTab.TEMPLATES -> TemplatesScreen(
+                                        onUse = { t ->
+                                            pendingTemplate = t
+                                            toast("Выберите видео для шаблона «${t.title}»")
+                                            pickTemplateVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                        },
+                                        modifier = Modifier.fillMaxSize().statusBarsPadding()
+                                    )
+                                    HomeTab.PROFILE -> ProfileScreen(
+                                        projectsCount = projects.size,
+                                        onOpenDiagnostics = { showDiag = true },
+                                        onClearCache = {
+                                            io { applicationContext.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                                            toast("Кэш очищен")
+                                        },
+                                        modifier = Modifier.fillMaxSize().statusBarsPadding()
+                                    )
                                 }
-                            },
-                            onOpenProject = { id -> openId = id },
-                            onRenameProject = { id, name -> io { store.rename(id, name) } },
-                            onDuplicateProject = { id -> io { store.duplicate(id) } ; toast("Проект продублирован") },
-                            onDeleteProject = { id -> io { store.delete(id) }; toast("Проект удалён") },
-                        )
+                            }
+                            HomeTabBar(selected = tab, onSelect = { tab = it })
+                        }
                         p == null -> Box(Modifier.fillMaxSize().background(VC.Bg), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = VC.Lime)
                         }
@@ -145,6 +232,12 @@ class MainActivity : ComponentActivity() {
                                 onOpenPro = { showPro = true },
                                 onShowAd = { done -> ads.show(this@MainActivity, onReward = {}, onFinished = done) },
                             )
+                        }
+                    }
+                    if (showDiag && openId == null) {
+                        BackHandler { showDiag = false }
+                        Box(Modifier.fillMaxSize().background(VC.Bg).statusBarsPadding()) {
+                            DiagnosticsScreen(firstClipUri = null, onBack = { showDiag = false })
                         }
                     }
                     if (busy) {
@@ -187,7 +280,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        billing.end()
+        if (Features.PRO_ENABLED) billing.end()
         super.onDestroy()
     }
 }
