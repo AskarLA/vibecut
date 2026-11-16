@@ -1,5 +1,6 @@
 package com.vibecut.app.model
 
+import kotlinx.coroutines.ensureActive
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -23,20 +24,31 @@ object AutoEdit {
      * Динамичность кусков исходника (0..1): разница соседних миниатюр. Элемент i описывает
      * отрезок [startMs + i*stepMs, +stepMs) клипа. Вызывать не на главном потоке.
      */
+    /** Не больше стольких миниатюр на клип при оценке динамичности. */
+    private const val MAX_SAMPLES = 400
+
     suspend fun motionProfile(context: Context, clip: Clip, stepMs: Long = PROFILE_STEP_MS): FloatArray =
         withContext(Dispatchers.IO) {
             val n = ((clip.sourceLengthMs + stepMs - 1) / stepMs).toInt().coerceAtLeast(1)
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(context, clip.uri)
-                val frames = ArrayList<IntArray?>(n + 1)
-                for (i in 0..n) {
-                    val t = (clip.startMs + i * stepMs).coerceAtMost(clip.endMs - 1)
+                // На длинных видео кадр каждые 250 мс — это тысячи миниатюр и минуты ожидания.
+                // Берём не больше ~400 точек, а значения между ними заполняем ближайшей.
+                val every = ((n + MAX_SAMPLES - 1) / MAX_SAMPLES).coerceAtLeast(1)
+                val m = (n + every - 1) / every
+                val frames = ArrayList<IntArray?>(m + 1)
+                for (j in 0..m) {
+                    ensureActive()
+                    val t = (clip.startMs + j.toLong() * every * stepMs).coerceAtMost(clip.endMs - 1)
                     frames.add(thumbPixels(r, t))
                 }
-                val raw = FloatArray(n) { i -> diff(frames[i], frames[i + 1]) }
+                val sampled = FloatArray(m) { j -> diff(frames[j], frames[j + 1]) }
+                val raw = FloatArray(n) { i -> sampled[(i / every).coerceAtMost(m - 1)] }
                 val peak = raw.maxOrNull()?.takeIf { it > 0f } ?: 1f
                 FloatArray(n) { (raw[it] / peak).coerceIn(0f, 1f) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e   // «Отмена» должна останавливать анализ, а не подменять его средним значением
             } catch (e: Exception) {
                 FloatArray(n) { 0.5f }
             } finally {

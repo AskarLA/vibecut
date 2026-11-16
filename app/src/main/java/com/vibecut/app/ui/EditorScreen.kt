@@ -275,6 +275,8 @@ fun EditorScreen(
     var fullscreen by remember { mutableStateOf(false) }
     // Прогресс анализа нейросетью: что делаем и доля (null — ничего не идёт).
     var aiProgress by remember { mutableStateOf<Pair<String, Float>?>(null) }
+    // Текущая работа нейросети — чтобы «Отмена» могла её остановить.
+    var aiJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val appContext = context.applicationContext
     // Открытая категория инструментов внизу редактора.
     var toolCat by remember { mutableIntStateOf(0) }
@@ -592,6 +594,8 @@ fun EditorScreen(
     // ---- Нейросети: анализ клипов для эффектов по маске человека и по глубине ----
     // Анализ идёт один раз на кусок клипа (кэш на диске); пока он идёт — полоса сверху, превью работает.
     LaunchedEffect(list.map { c -> Triple(c.uri, c.startMs to c.endMs, c.effects.map { it.type.kind }.toSet()) }) {
+        aiJob?.cancel()
+        aiJob = scope.launch {
         val need = list.flatMap { c ->
             val kinds = c.effects.filter { it.enabled }.map { it.type.kind }.toSet()
             listOfNotNull(
@@ -616,6 +620,7 @@ fun EditorScreen(
         }
         aiProgress = null
         redrawPaused()
+        }
     }
     val usedTr = Transitions.any(list)
     LaunchedEffect(usedFx, usedTr) {
@@ -808,7 +813,7 @@ fun EditorScreen(
         val c = list.getOrNull(index) ?: return
         if (aiProgress != null) { toast = "Подождите — нейросеть ещё работает"; return }
         player.pause()
-        scope.launch {
+        aiJob = scope.launch {
             try {
                 aiProgress = "Нейросеть ищет человека" to 0f
                 val (track, aspect) = withContext(Dispatchers.Default) {
@@ -835,7 +840,7 @@ fun EditorScreen(
         val i = Track.indexAt(list, layer.startMs)
         val c = list[i]
         player.pause()
-        scope.launch {
+        aiJob = scope.launch {
             try {
                 aiProgress = "Нейросеть ищет лицо" to 0f
                 val (track, aspect) = withContext(Dispatchers.Default) {
@@ -863,7 +868,7 @@ fun EditorScreen(
         if (mode == StemMode.FULL || Stems.cached(context, m.uri) != null) { music = m.copy(stem = mode); return }
         if (aiProgress != null) { toast = "Подождите — нейросеть ещё работает"; return }
         player.pause()
-        scope.launch {
+        aiJob = scope.launch {
             try {
                 aiProgress = "Нейросеть разделяет трек" to 0f
                 withContext(Dispatchers.Default) { Stems.separate(context, m.uri) { p -> scope.launch(Dispatchers.Main) { aiProgress = "Нейросеть разделяет трек" to p } } }
@@ -1609,6 +1614,8 @@ fun EditorScreen(
                     Text("$what… ${(p * 100).toInt()}%", color = VC.Fg, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(progress = { p }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(220.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Text("Отмена", color = VC.Mute, fontSize = 13.sp, modifier = Modifier.clickable { aiJob?.cancel(); aiProgress = null; toast = "Остановлено" }.padding(vertical = 6.dp))
                 }
             }
         }

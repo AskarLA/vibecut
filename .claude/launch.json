@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "mockup",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8000", "--directory", "docs"],
+      "port": 8000
+    },
+    {
+      "name": "android",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["scripts/android_view.py"],
+      "port": 8010
+    }
+  ]
+}

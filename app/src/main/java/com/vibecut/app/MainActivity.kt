@@ -1,5 +1,13 @@
 package com.vibecut.app
 
+import com.vibecut.app.ui.VcButton
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
 import com.vibecut.app.ui.HighlightsScreen
 import com.vibecut.app.util.keepReadAccess
 import com.vibecut.app.audio.BeatAnalyzer
@@ -92,6 +100,9 @@ class MainActivity : ComponentActivity() {
                 var showPro by rememberSaveable { mutableStateOf(false) }
                 // Вкладки главного экрана и шаблон, для которого выбираются видео и музыка.
                 var tab by rememberSaveable { mutableStateOf(HomeTab.HOME) }
+                // Долгая работа (шаблон): что делаем и доля; задача — чтобы её можно было отменить.
+                var work by remember { mutableStateOf<Pair<String, Float>?>(null) }
+                var workJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                 var showDiag by remember { mutableStateOf(false) }
                 var pendingTemplate by remember { mutableStateOf<EditTemplate?>(null) }
                 var pendingVideos by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
@@ -103,25 +114,34 @@ class MainActivity : ComponentActivity() {
 
                 /** Шаблон: биты песни → автонарезка с переходами и эффектами шаблона → цветовой лук → новый проект. */
                 fun buildFromTemplate(t: EditTemplate, videos: List<android.net.Uri>, song: android.net.Uri) {
-                    busy = true
-                    scope.launch {
+                    // Видно, что делается и сколько осталось; «Отмена» останавливает сборку.
+                    work = "Открываю видео" to 0f
+                    workJob = scope.launch {
                         val created = try {
                             withContext(Dispatchers.Default) {
+                                fun stage(text: String, p: Float) { scope.launch(Dispatchers.Main) { work = text to p } }
                                 val clips = videos.mapNotNull { Clip.load(applicationContext, it) }
                                 if (clips.isEmpty()) return@withContext null
-                                val r = BeatAnalyzer.analyze(applicationContext, song) { }
+                                val r = BeatAnalyzer.analyze(applicationContext, song) { p -> stage("Ищу биты в песне", p * 0.3f) }
                                 val music = Music(song, song.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Музыка", r.durationMs, r.bpm, r.beats, r.envelope)
-                                val profiles = clips.map { AutoEdit.motionProfile(applicationContext, it) }
+                                val profiles = clips.mapIndexed { i, c ->
+                                    stage("Ищу динамичные моменты · клип ${i + 1} из ${clips.size}", 0.3f + 0.65f * i / clips.size)
+                                    AutoEdit.motionProfile(applicationContext, c)
+                                }
+                                stage("Собираю эдит", 0.97f)
                                 val edited = applyTemplate(t, clips, profiles, music)
                                 val grade = t.lookName?.let { ColorGrade(look = it) } ?: ColorGrade.NEUTRAL
                                 store.create("${t.title} · ${store.nextName()}", edited).copy(music = music, grade = grade)
                                     .also { store.save(it, thumbnail(it)) }
                             }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            null
                         } catch (e: Exception) {
                             toast("Шаблон не собрался: ${e.message}")
                             null
                         }
-                        busy = false
+                        work = null
+                        workJob = null
                         pendingTemplate = null
                         if (created != null) { project = created; openId = created.id }
                         else if (pendingVideos.isNotEmpty()) toast("Не удалось открыть выбранные видео")
@@ -253,6 +273,20 @@ class MainActivity : ComponentActivity() {
                         BackHandler { showDiag = false }
                         Box(Modifier.fillMaxSize().background(VC.Bg).statusBarsPadding()) {
                             DiagnosticsScreen(firstClipUri = null, onBack = { showDiag = false })
+                        }
+                    }
+                    work?.let { (what, p) ->
+                        BackHandler { workJob?.cancel(); work = null }
+                        Box(Modifier.fillMaxSize().background(VC.Bg.copy(alpha = .92f)), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(what, color = VC.Fg, fontSize = 16.sp)
+                                Spacer(Modifier.height(10.dp))
+                                Text("${(p * 100).toInt()}%", color = VC.Lime, fontSize = 32.sp)
+                                Spacer(Modifier.height(10.dp))
+                                LinearProgressIndicator(progress = { p }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(240.dp))
+                                Spacer(Modifier.height(18.dp))
+                                VcButton("Отмена", primary = false) { workJob?.cancel(); work = null; toast("Сборка шаблона отменена") }
+                            }
                         }
                     }
                     if (busy) {
