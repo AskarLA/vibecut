@@ -1,5 +1,6 @@
 package com.vibecut.app.ui
 
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,10 +24,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-enum class HomeTab(val title: String) { HOME("Главная"), TEMPLATES("Шаблоны"), PROFILE("Профиль") }
+enum class HomeTab(val title: String) { HOME("Главная"), AI("ИИ"), TEMPLATES("Шаблоны"), PROFILE("Профиль") }
 
 private fun HomeTab.tabIcon(): ImageVector = when (this) {
     HomeTab.HOME -> Icons.Rounded.Home
+    HomeTab.AI -> Icons.Rounded.AutoFixHigh
     HomeTab.TEMPLATES -> Icons.Rounded.AutoAwesome
     HomeTab.PROFILE -> Icons.Rounded.Person
 }

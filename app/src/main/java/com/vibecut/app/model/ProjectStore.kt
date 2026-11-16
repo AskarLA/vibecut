@@ -25,6 +25,8 @@ data class Project(
     val grade: ColorGrade = ColorGrade.NEUTRAL,
     /** Видео на слоях над основной дорожкой. */
     val overlays: List<OverlayClip> = emptyList(),
+    /** Озвучка текста (синтез речи) — отдельные звуковые дорожки. */
+    val voiceovers: List<com.vibecut.app.audio.Voiceover> = emptyList(),
     /** Маркеры на шкале. */
     val markers: List<Marker> = emptyList(),
 )
@@ -86,6 +88,7 @@ class ProjectStore(context: Context) {
                 grade = o.optJSONObject("grade")?.let { gradeFromJson(it) } ?: ColorGrade.NEUTRAL,
                 // Старые файлы без слоёв — пустой список.
                 overlays = o.optJSONArray("overlays")?.objects()?.map { overlayFromJson(it) } ?: emptyList(),
+                voiceovers = o.optJSONArray("voiceovers")?.objects()?.mapNotNull { com.vibecut.app.audio.Voiceovers.fromJson(it) } ?: emptyList(),
                 markers = o.optJSONArray("markers")?.objects()?.map { m ->
                     Marker(Clip.nextId(), m.getLong("ms"), m.optInt("c", 0), m.optString("l", ""))
                 } ?: emptyList(),
@@ -202,6 +205,7 @@ class ProjectStore(context: Context) {
         put("texts", JSONArray().also { a -> p.texts.forEach { a.put(textToJson(it)) } })
         if (!p.grade.isNeutral) put("grade", gradeToJson(p.grade))
         if (p.overlays.isNotEmpty()) put("overlays", JSONArray().also { a -> p.overlays.forEach { a.put(overlayToJson(it)) } })
+        if (p.voiceovers.isNotEmpty()) put("voiceovers", JSONArray().also { a -> p.voiceovers.forEach { a.put(com.vibecut.app.audio.Voiceovers.toJson(it)) } })
         if (p.markers.isNotEmpty()) put("markers", JSONArray().also { a ->
             p.markers.forEach { m ->
                 a.put(JSONObject().put("id", m.id).put("ms", m.ms).put("c", m.color).put("l", m.label))
@@ -272,6 +276,7 @@ class ProjectStore(context: Context) {
                 put("values", JSONArray().also { a -> s.values.forEach { a.put(it.toDouble()) } })
             })
         }
+        if (c.denoise) put("denoise", true)
         put("keyframes", JSONArray().also { a ->
             c.keyframes.forEach { k ->
                 a.put(JSONObject().apply {
@@ -314,6 +319,7 @@ class ProjectStore(context: Context) {
         put("envelope", floatsToBase64(m.envelope))
         put("startMs", m.startMs)
         put("volume", m.volume.toDouble())
+        if (m.stem != StemMode.FULL) put("stem", m.stem.name)
     }
 
     private fun textToJson(t: TextLayer) = JSONObject().apply {
@@ -379,6 +385,7 @@ class ProjectStore(context: Context) {
             sourceMs = sourceMs,
             startMs = o.optLong("startMs", 0L),
             endMs = o.optLong("endMs", sourceMs),
+            denoise = o.optBoolean("denoise", false),
             speed = o.optJSONObject("speed")?.let { s ->
                 SpeedCurve(s.getString("name"), s.getJSONArray("values").let { a ->
                     List(a.length()) { a.getDouble(it).toFloat() }
@@ -490,6 +497,7 @@ class ProjectStore(context: Context) {
         envelope = base64ToFloats(o.optString("envelope", "")),
         startMs = o.optLong("startMs", 0L),
         volume = o.optDouble("volume", 1.0).toFloat(),
+        stem = runCatching { StemMode.valueOf(o.optString("stem", "FULL")) }.getOrDefault(StemMode.FULL),
     )
 
     private fun textFromJson(o: JSONObject): TextLayer {

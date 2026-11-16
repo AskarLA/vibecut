@@ -55,12 +55,51 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
     ),
     SMOOTH_SLOWMO(
         "Плавное замедление", "Как Twixtor: при замедлении дорисовывает промежуточные кадры (в экспорте)",
-        listOf(FxSpec("blend", "Плавность", 0f, 100f, 100f, "%"))
+        listOf(FxSpec("blend", "Плавность", 0f, 100f, 100f, "%"), FxSpec("ai", "Нейросеть RIFE", 0f, 1f, 1f))
+    ),
+
+    // ---- Эффекты по анализу кадра нейросетью (маска человека, карта глубины): сначала анализ клипа, потом шейдер ----
+    BG_BLUR(
+        "Размытие фона", "Человек резкий, фон размыт — нейросеть находит человека",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 70f, "%"))
+    ),
+    BG_REMOVE(
+        "Убрать фон", "Остаётся только человек: под ним видно нижние слои или цвет",
+        listOf(FxSpec("feather", "Мягкость края", 0f, 100f, 30f, "%"))
+    ),
+    PERSON_OUTLINE(
+        "Обводка человека", "Светящийся контур вокруг человека",
+        listOf(
+            FxSpec("width", "Толщина", 1f, 40f, 10f),
+            FxSpec("glow", "Свечение", 0f, 100f, 60f, "%"),
+            FxSpec("hue", "Цвет", 0f, 360f, 90f, "°"),
+        )
+    ),
+    DEPTH_3D(
+        "3D-наезд", "Объём из обычного кадра: передний план движется сильнее фона",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 50f, "%"), FxSpec("angle", "Направление", 0f, 360f, 90f, "°"))
+    ),
+    DEPTH_BLUR(
+        "Портретное размытие", "Как портретный режим: размыто всё дальше фокуса",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 60f, "%"), FxSpec("focus", "Фокус", 0f, 100f, 20f, "%"))
     );
 
+    /** Какой движок рисует эффект. */
+    val kind: FxKind
+        get() = when (this) {
+            SMOOTH_SLOWMO -> FxKind.SLOWMO
+            BG_BLUR, BG_REMOVE, PERSON_OUTLINE -> FxKind.PERSON
+            DEPTH_3D, DEPTH_BLUR -> FxKind.DEPTH
+            else -> FxKind.SHADER
+        }
+
     /** Шейдерный ли эффект (SMOOTH_SLOWMO работает иначе — через дорисовку кадров в экспорте). */
-    val isShader: Boolean get() = this != SMOOTH_SLOWMO
+    /** Обычный шейдер из FxEffects (без анализа кадра). */
+    val isShader: Boolean get() = kind == FxKind.SHADER
 }
+
+/** Движок эффекта: SHADER — FxEffects; PERSON — маска человека (MediaPipe); DEPTH — карта глубины; SLOWMO — дорисовка кадров. */
+enum class FxKind { SHADER, PERSON, DEPTH, SLOWMO }
 
 /** Эффект на клипе. */
 data class ClipEffect(

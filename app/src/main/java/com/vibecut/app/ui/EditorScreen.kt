@@ -1,5 +1,21 @@
 package com.vibecut.app.ui
 
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import com.vibecut.app.model.StemMode
+import com.vibecut.app.audio.Stems
+import com.vibecut.app.audio.VoiceoverPlayer
+import com.vibecut.app.audio.Voiceovers
+import com.vibecut.app.audio.Voiceover
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import com.vibecut.app.export.DepthFrame
+import com.vibecut.app.export.DepthGlEffect
+import com.vibecut.app.export.PersonFrame
+import com.vibecut.app.export.PersonGlEffect
+import com.vibecut.app.ai.Tracking
+import com.vibecut.app.ai.DepthMaps
+import com.vibecut.app.ai.PersonMasks
+import com.vibecut.app.model.ClipEffect
+import com.vibecut.app.model.FxKind
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.foundation.layout.heightIn
 import com.vibecut.app.model.Marker
@@ -249,10 +265,17 @@ fun EditorScreen(
     var selectedLayer by remember { mutableStateOf<Long?>(null) }
     // Маркеры на таймлайне и выбранный маркер.
     var markers by remember { mutableStateOf(project.markers) }
+    // Озвучка текста и голоса синтезатора речи.
+    var voiceovers by remember { mutableStateOf(project.voiceovers) }
+    var voices by remember { mutableStateOf<List<Voiceovers.VoiceInfo>>(emptyList()) }
+    var voiceBusy by remember { mutableStateOf(false) }
     var selectedMarker by remember { mutableStateOf<Long?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     // Полный экран: только видео и кнопка Play — чтобы хорошо рассмотреть результат.
     var fullscreen by remember { mutableStateOf(false) }
+    // Прогресс анализа нейросетью: что делаем и доля (null — ничего не идёт).
+    var aiProgress by remember { mutableStateOf<Pair<String, Float>?>(null) }
+    val appContext = context.applicationContext
     // Открытая категория инструментов внизу редактора.
     var toolCat by remember { mutableIntStateOf(0) }
     var showDiagnostics by remember { mutableStateOf(false) }
@@ -282,10 +305,10 @@ fun EditorScreen(
     }
 
     // Автосохранение: через секунду после последней правки, чтобы не писать файл на каждый пиксель ползунка.
-    LaunchedEffect(clips, music, clipVolume, texts, grade, overlays, markers) {
+    LaunchedEffect(clips, music, clipVolume, texts, grade, overlays, markers, voiceovers) {
         val c = clips ?: return@LaunchedEffect
         delay(1000)
-        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers))
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers, voiceovers = voiceovers))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
@@ -304,20 +327,36 @@ fun EditorScreen(
     // В плеере стоят только те эффекты, что есть в проекте: каждый лишний — ещё один проход кадра
     // по GPU, а на видео 4K/60 это заметно тормозит воспроизведение.
     fun previewEffects(types: Set<FxType>, tr: Boolean): List<androidx.media3.common.Effect> = if (fxBroken) emptyList() else buildList {
-        FxType.entries.filter { it in types }.forEach { t -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) }) }
+        FxType.entries.filter { it in types }.forEach { t ->
+            when (t.kind) {
+                FxKind.SHADER -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) })
+                FxKind.PERSON -> add(PersonGlEffect(t) { us ->
+                    previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms) -> PersonFrame(PersonMasks.maskAt(appContext, c, src), e.valuesAt(ms)) }
+                })
+                FxKind.DEPTH -> add(DepthGlEffect(t) { us ->
+                    previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms) -> DepthFrame(DepthMaps.depthAt(appContext, c, src), e.valuesAt(ms), ms) }
+                })
+                FxKind.SLOWMO -> Unit
+            }
+        }
         if (tr) add(TransitionGlEffect { us -> previewTr(fxState.get(), itemHint.get(), us) })
         add(LiveGradeEffect { liveGrade.get() })
     }
-    var appliedFx by remember { mutableStateOf(project.clips.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()) }
+    var appliedFx by remember { mutableStateOf(project.clips.flatMap { c -> c.effects.map { it.type }.filter { it.kind != FxKind.SLOWMO } }.toSet()) }
     var appliedTr by remember { mutableStateOf(Transitions.any(project.clips)) }
     val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewEffects(appliedFx, appliedTr)) } }
     val musicPlayer = remember { ExoPlayer.Builder(context).build() }
+    // Озвучки в превью — синхронно с видео, как музыка; отдельный плеер — прослушать перед добавлением.
+    val voicePlayer = remember { VoiceoverPlayer(context) }
+    val voicePreview = remember { ExoPlayer.Builder(context).build() }
     val exporter = remember { Exporter(context) }
     DisposableEffect(Unit) {
         onDispose {
             exporter.cancel()
             player.release()
             musicPlayer.release()
+            voicePlayer.release()
+            voicePreview.release()
         }
     }
     var playing by remember { mutableStateOf(false) }
@@ -366,6 +405,7 @@ fun EditorScreen(
     val currentMusic by rememberUpdatedState(music)
     val currentTotal by rememberUpdatedState(totalRaw)
     val currentClipVolume by rememberUpdatedState(clipVolume)
+    val currentVoiceovers by rememberUpdatedState(voiceovers)
 
     fun seekGlobal(ms: Long) {
         if (list.isEmpty()) return
@@ -386,11 +426,18 @@ fun EditorScreen(
         if (selected > c.lastIndex) selected = -1
     }
 
-    LaunchedEffect(music?.uri) {
+    LaunchedEffect(music?.uri, music?.stem) {
         val m = music
         if (m == null) musicPlayer.clearMediaItems()
         else {
-            musicPlayer.setMediaItem(MediaItem.fromUri(m.uri))
+            // «Без голоса» / «Только голос» — слушаем дорожку, разделённую нейросетью.
+            val stems = if (m.stem != StemMode.FULL) withContext(Dispatchers.IO) { Stems.cached(context, m.uri) } else null
+            val src = when {
+                stems == null -> m.uri
+                m.stem == StemMode.VOCALS -> android.net.Uri.fromFile(stems.first)
+                else -> android.net.Uri.fromFile(stems.second)
+            }
+            musicPlayer.setMediaItem(MediaItem.fromUri(src))
             musicPlayer.prepare()
         }
     }
@@ -409,6 +456,7 @@ fun EditorScreen(
                 if (abs(player.playbackParameters.speed - sp) > 0.03f) player.setPlaybackSpeed(sp)
             }
             player.volume = currentClipVolume
+            voicePlayer.sync(currentVoiceovers, position, player.isPlaying)
             val m = currentMusic
             if (m != null && musicPlayer.mediaItemCount > 0) {
                 musicPlayer.volume = m.volume
@@ -539,7 +587,36 @@ fun EditorScreen(
             Markers.clampTo(markers, totalRaw).let { if (it != markers) markers = it }
         }
     }
-    val usedFx = list.flatMap { c -> c.effects.map { it.type }.filter { it.isShader } }.toSet()
+    val usedFx = list.flatMap { c -> c.effects.map { it.type }.filter { it.kind != FxKind.SLOWMO } }.toSet()
+
+    // ---- Нейросети: анализ клипов для эффектов по маске человека и по глубине ----
+    // Анализ идёт один раз на кусок клипа (кэш на диске); пока он идёт — полоса сверху, превью работает.
+    LaunchedEffect(list.map { c -> Triple(c.uri, c.startMs to c.endMs, c.effects.map { it.type.kind }.toSet()) }) {
+        val need = list.flatMap { c ->
+            val kinds = c.effects.filter { it.enabled }.map { it.type.kind }.toSet()
+            listOfNotNull(
+                if (FxKind.PERSON in kinds && !PersonMasks.isReady(context, c)) c to FxKind.PERSON else null,
+                if (FxKind.DEPTH in kinds && !DepthMaps.isReady(context, c)) c to FxKind.DEPTH else null,
+            )
+        }
+        for ((c, kind) in need) {
+            val what = if (kind == FxKind.PERSON) "Нейросеть ищет человека" else "Нейросеть строит глубину"
+            try {
+                aiProgress = what to 0f
+                withContext(Dispatchers.Default) {
+                    val cb: (Float) -> Unit = { p -> scope.launch(Dispatchers.Main) { aiProgress = what to p } }
+                    if (kind == FxKind.PERSON) PersonMasks.analyze(context, c, cb) else DepthMaps.analyze(context, c, cb)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diagnostics.log("ИИ", "$what: ${e.message}", e)
+                toast = "$what — не получилось: ${e.message}"
+            }
+        }
+        aiProgress = null
+        redrawPaused()
+    }
     val usedTr = Transitions.any(list)
     LaunchedEffect(usedFx, usedTr) {
         if ((usedFx == appliedFx && usedTr == appliedTr) || fxBroken) return@LaunchedEffect
@@ -726,12 +803,91 @@ fun EditorScreen(
         return Markers.snap(ms, targets, 100L)
     }
 
+    /** Автокадрирование клипа в 9:16 по лицу/телу: нейросеть находит человека, ключи держат его в центре. */
+    fun autoReframe(index: Int) {
+        val c = list.getOrNull(index) ?: return
+        if (aiProgress != null) { toast = "Подождите — нейросеть ещё работает"; return }
+        player.pause()
+        scope.launch {
+            try {
+                aiProgress = "Нейросеть ищет человека" to 0f
+                val (track, aspect) = withContext(Dispatchers.Default) {
+                    val t = Tracking.cached(context, c) ?: Tracking.analyze(context, c) { p -> scope.launch(Dispatchers.Main) { aiProgress = "Нейросеть ищет человека" to p } }
+                    t to videoAspectOf(context, c.uri)
+                }
+                val keys = Tracking.autoReframe(c, track, aspect)
+                commit(list.toMutableList().also { it[index] = c.copy(keyframes = keys) })
+                toast = "Автокадр: человек в центре, ${keys.size} ключей — можно поправить в «Кадрах»"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diagnostics.log("ИИ", "Автокадр: ${e.message}", e)
+                toast = "Автокадр не получился: ${e.message}"
+            } finally {
+                aiProgress = null
+            }
+        }
+    }
+
+    /** Текст следует за лицом: ключи слоя по треку человека в клипе под текстом. */
+    fun textFollowFace(layer: TextLayer) {
+        if (list.isEmpty()) return
+        val i = Track.indexAt(list, layer.startMs)
+        val c = list[i]
+        player.pause()
+        scope.launch {
+            try {
+                aiProgress = "Нейросеть ищет лицо" to 0f
+                val (track, aspect) = withContext(Dispatchers.Default) {
+                    val t = Tracking.cached(context, c) ?: Tracking.analyze(context, c) { p -> scope.launch(Dispatchers.Main) { aiProgress = "Нейросеть ищет лицо" to p } }
+                    t to videoAspectOf(context, c.uri)
+                }
+                val keys = Tracking.followKeyframes(c, starts[i], track, layer.startMs, layer.endMs, -0.08f, aspect) { ms -> c.transformAt(ms, starts[i], beats) }
+                // Ключи — абсолютное место в кадре, поэтому собственный сдвиг слоя обнуляем.
+                texts = texts.map { if (it.id == layer.id) it.copy(x = 0f, y = 0f, keyframes = keys) else it }
+                toast = "Текст следует за лицом"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diagnostics.log("ИИ", "Текст за лицом: ${e.message}", e)
+                toast = "Не получилось: ${e.message}"
+            } finally {
+                aiProgress = null
+            }
+        }
+    }
+
+    /** Режим музыки: как есть / без голоса / только голос. Разделение нейросетью — один раз на трек. */
+    fun setStem(mode: StemMode) {
+        val m = music ?: return
+        if (mode == StemMode.FULL || Stems.cached(context, m.uri) != null) { music = m.copy(stem = mode); return }
+        if (aiProgress != null) { toast = "Подождите — нейросеть ещё работает"; return }
+        player.pause()
+        scope.launch {
+            try {
+                aiProgress = "Нейросеть разделяет трек" to 0f
+                withContext(Dispatchers.Default) { Stems.separate(context, m.uri) { p -> scope.launch(Dispatchers.Main) { aiProgress = "Нейросеть разделяет трек" to p } } }
+                music = music?.copy(stem = mode)
+                toast = "Музыка: ${mode.title}"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diagnostics.log("ИИ", "Разделение трека: ${e.message}", e)
+                toast = "Не удалось разделить трек: ${e.message}"
+            } finally {
+                aiProgress = null
+            }
+        }
+    }
+
     fun runExport(watermark: Boolean) {
         exportWatermark = watermark
         // Шрифты текста — заранее: экспорт рисует текст на GL-потоке и ждать скачивания там не может.
         scope.launch {
+            // Анализ нейросетью ещё идёт — экспорт подождёт его (иначе эффект не применится).
+            while (aiProgress != null) delay(200)
             Fonts.preload(context, texts.map { it.fontId })
-            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays) { exportState = it }
+            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers) { exportState = it }
         }
     }
 
@@ -1107,6 +1263,7 @@ fun EditorScreen(
                             }
                             // Аудио
                             1 -> {
+                                Tool(Icons.Rounded.RecordVoiceOver, "Озвучка") { if (list.isNotEmpty()) { player.pause(); selected = -1; animPanel = "voice" } }
                                 Tool(Icons.Rounded.MusicNote, if (music == null) "Музыка" else "Музыка и биты") {
                                     if (music == null) pickAudio.launch(arrayOf("audio/*")) else selected = SEL_MUSIC
                                 }
@@ -1154,6 +1311,11 @@ fun EditorScreen(
                             Tool(Icons.Rounded.AutoAwesome, "Эффекты") { player.pause(); trimming = false; animBefore = list; animPanel = "fx" }
                             Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
                             Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
+                            Tool(Icons.Rounded.CenterFocusStrong, "Автокадр") { autoReframe(selected) }
+                            Tool(Icons.Rounded.GraphicEq, if (sel.denoise) "Шум: убран" else "Шумоподавление", tint = if (sel.denoise) VC.Lime else VC.Fg) {
+                                commit(list.toMutableList().also { it[selected] = sel.copy(denoise = !sel.denoise) })
+                                toast = if (!sel.denoise) "Шумоподавление голоса включено (в экспорте)" else "Шумоподавление выключено"
+                            }
                             Tool(Icons.Rounded.ContentCopy, "Дублировать") {
                                 commit(Track.duplicate(list, selected))
                                 selected += 1
@@ -1182,6 +1344,52 @@ fun EditorScreen(
                             onSeek = { player.pause(); seekGlobal(mk.ms) },
                             onDone = { selectedMarker = null }
                         )
+                    }
+                    animPanel == "voice" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        LaunchedEffect(Unit) { if (voices.isEmpty()) voices = Voiceovers.voices(context) }
+                        Column {
+                            // Уже добавленные озвучки: время, текст, удалить.
+                            voiceovers.sortedBy { it.atMs }.forEach { v ->
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${fmtMs(v.atMs)}  ${v.text.take(40)}", color = VC.Fg, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f).clickable { player.pause(); seekGlobal(v.atMs) })
+                                    IconButton(onClick = {
+                                        voiceovers = voiceovers.filterNot { it.id == v.id }
+                                        runCatching { java.io.File(v.file).delete() }
+                                        toast = "Озвучка удалена"
+                                    }) { Icon(Icons.Rounded.Delete, "Удалить озвучку", tint = Color(0xFFFF5C5C)) }
+                                }
+                            }
+                            VoiceoverPanel(
+                                initialText = texts.firstOrNull { position >= it.startMs && position < it.endMs }?.text ?: "",
+                                onAdd = { text, voice, rate, pitch ->
+                                    voiceBusy = true
+                                    scope.launch {
+                                        try {
+                                            val (f, dur) = Voiceovers.synthesize(context, text, voice, rate, pitch)
+                                            voiceovers = voiceovers + Voiceover(Clip.nextId(), text, position, f.absolutePath, dur, 1f, voice ?: "", rate, pitch)
+                                            toast = "Озвучка добавлена · ${fmtPrecise(dur)}"
+                                        } catch (e: Exception) {
+                                            toast = "Озвучка не получилась: ${e.message}"
+                                        } finally { voiceBusy = false }
+                                    }
+                                },
+                                onPreview = { text, voice, rate, pitch ->
+                                    voiceBusy = true
+                                    scope.launch {
+                                        try {
+                                            val (f, _) = Voiceovers.synthesize(context, text, voice, rate, pitch)
+                                            voicePreview.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(f)))
+                                            voicePreview.prepare(); voicePreview.play()
+                                        } catch (e: Exception) {
+                                            toast = "Не удалось прослушать: ${e.message}"
+                                        } finally { voiceBusy = false }
+                                    }
+                                },
+                                voices = voices,
+                                busy = voiceBusy,
+                                onDone = { closePanel() }
+                            )
+                        }
                     }
                     animPanel == "subs" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         SubtitlesPanel(
@@ -1247,7 +1455,11 @@ fun EditorScreen(
                             onDone = { closePanel() }
                         )
                     }
-                    selText != null -> PanelHost(scroll = false, onClose = { closePanel() }) {
+                    selText != null -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        Column {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            VcButton("◉ Текст следует за лицом", primary = false) { textFollowFace(selText) }
+                        }
                         TextPanel(
                             layer = selText,
                             projectMs = totalRaw,
@@ -1256,6 +1468,7 @@ fun EditorScreen(
                             onDone = { selectedText = null },
                             positionMs = position
                         )
+                        }
                     }
                     sel != null && animPanel == "keys" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         KeyframePanel(
@@ -1351,6 +1564,7 @@ fun EditorScreen(
                             onReplace = { pickAudio.launch(arrayOf("audio/*")) },
                             playheadMusicMs = position + m.startMs,
                             onReanalyze = { reanalyzeMusic() },
+                            onStem = { mode -> setStem(mode) },
                             onBeatsToMarkers = {
                                 markers = Markers.fromBeats(markers, beats)
                                 toast = "Маркеров: ${markers.size} — каждый можно сдвинуть или удалить"
@@ -1385,6 +1599,16 @@ fun EditorScreen(
                     IconButton(onClick = { fullscreen = false }, Modifier.size(44.dp)) {
                         Icon(Icons.Rounded.FullscreenExit, "Выйти из полного экрана", tint = VC.Fg)
                     }
+                }
+            }
+        }
+
+        aiProgress?.let { (what, p) ->
+            Box(Modifier.fillMaxWidth().systemBarsPadding().padding(top = 56.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) {
+                Column(Modifier.clip(RoundedCornerShape(14.dp)).background(VC.Card).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text("$what… ${(p * 100).toInt()}%", color = VC.Fg, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(progress = { p }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(220.dp))
                 }
             }
         }
@@ -1789,6 +2013,7 @@ private fun MusicPanel(
     playheadMusicMs: Long,
     onReanalyze: () -> Unit,
     onBeatsToMarkers: () -> Unit,
+    onStem: (StemMode) -> Unit,
     onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -1811,6 +2036,12 @@ private fun MusicPanel(
         }
         // Автобит песни: режим меток, ручные метки, пересчёт.
         BeatPanel(music, playheadMusicMs, onMusic, onReanalyze, onBeatsToMarkers)
+        // Нейросеть разделяет трек: убрать голос или оставить только его.
+        if (Stems.isModelReady(LocalContext.current)) {
+            Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StemMode.entries.forEach { mode -> VcChip(mode.title, music.stem == mode) { onStem(mode) } }
+            }
+        }
         LabeledSlider("Громкость музыки", "${(music.volume * 100).toInt()}%", music.volume, 0f..1f, colors) {
             onMusic(music.copy(volume = it))
         }
@@ -2110,6 +2341,40 @@ private fun previewFx(st: PreviewFx, hint: Int, t: FxType, us: Long): FxFrame? {
     val e = c.effects.first { it.type == t && it.enabled }
     val clipMs = c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs))
     return fxFrameAt(e, c, clipMs, st.starts.getOrElse(best) { 0L }, st.beats)
+}
+
+/** Клип, эффект, время исходника и выходное время клипа для кадра превью us (GL-поток) — как в previewFx. */
+private fun previewPick(st: PreviewFx, hint: Int, t: FxType, us: Long): PickedFx? {
+    val srcMs = us / 1000
+    var best = -1
+    for (i in st.clips.indices) {
+        val c = st.clips[i]
+        if (c.effects.none { it.type == t && it.enabled }) continue
+        if (srcMs < c.startMs - 40 || srcMs > c.endMs + 40) continue
+        if (best < 0 || kotlin.math.abs(i - hint) < kotlin.math.abs(best - hint)) best = i
+    }
+    if (best < 0) return null
+    val c = st.clips[best]
+    val e = c.effects.first { it.type == t && it.enabled }
+    return PickedFx(c, e, srcMs, c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs)))
+}
+
+private data class PickedFx(val clip: Clip, val effect: ClipEffect, val srcMs: Long, val clipMs: Long)
+
+/** Пропорции кадра исходника (ширина/высота) с учётом поворота из метаданных. */
+private fun videoAspectOf(context: android.content.Context, uri: android.net.Uri): Float {
+    val r = MediaMetadataRetriever()
+    return try {
+        r.setDataSource(context, uri)
+        val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull() ?: 16f
+        val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull() ?: 9f
+        val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        if (rot % 180 != 0) h / w else w / h
+    } catch (e: Exception) {
+        16f / 9f
+    } finally {
+        r.release()
+    }
 }
 
 /** Переход для кадра превью с временем us (GL-поток). */

@@ -75,16 +75,7 @@ fun EffectsPanel(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Кнопка сверху: графики ниже могут перехватывать свайпы.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Эффекты", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Spacer(Modifier.width(10.dp))
-            Text("${effects.size}", color = VC.Mute, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            Box(
-                Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime)
-                    .clickable { onDone() }.padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center
-            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
-        }
+        VcPanelHeader(if (editing == null) "Эффекты (${effects.size})" else "Эффекты", onDone)
 
         if (editing == null) {
             EfList(
@@ -128,6 +119,8 @@ private fun EfList(
         Text("  ›", color = VC.Mute, fontSize = 16.sp)
     }
 
+    if (effects.isEmpty()) VcHint("Добавьте первый эффект — выберите его в списке ниже")
+
     effects.forEach { e ->
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
@@ -149,7 +142,7 @@ private fun EfList(
         }
     }
 
-    Text("+ Добавить эффект", color = VC.Lime, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+    VcSectionTitle("Добавить эффект", Modifier.padding(top = 4.dp))
     FxType.entries.chunked(2).forEach { row ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             row.forEach { t ->
@@ -159,7 +152,7 @@ private fun EfList(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(t.title, color = VC.Fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(t.hint, color = VC.Mute, fontSize = 10.5.sp, lineHeight = 13.sp, maxLines = 2)
+                    Text(t.hint, color = VC.Mute, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2)
                 }
             }
             if (row.size == 1) Spacer(Modifier.weight(1f))
@@ -184,7 +177,7 @@ private fun EfEdit(
 
     Column {
         Text(effect.type.title, color = VC.Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(effect.type.hint, color = VC.Mute, fontSize = 11.sp, lineHeight = 15.sp)
+        VcHint(effect.type.hint)
     }
 
     effect.type.specs.forEach { spec ->
@@ -198,10 +191,11 @@ private fun EfEdit(
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
-            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card)
+            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
+                .border(1.dp, EfRed.copy(alpha = .5f), RoundedCornerShape(12.dp))
                 .clickable { onDelete() },
             contentAlignment = Alignment.Center
-        ) { Text("Удалить эффект", color = EfRed, fontSize = 13.sp) }
+        ) { Text("Удалить эффект", color = EfRed, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
         Box(
             Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card)
                 .clickable {
@@ -247,7 +241,7 @@ private fun EfParamRow(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    if (keyHere) VcIcons.Rhombus else VcIcons.RhombusOutline, null,
+                    if (keyHere) VcIcons.Rhombus else VcIcons.RhombusOutline, if (keyHere) "Убрать ключ" else "Поставить ключ",
                     tint = when { keyHere -> VC.Ink; animated -> VC.Lime; else -> VC.Mute },
                     modifier = Modifier.size(20.dp)
                 )

@@ -1,0 +1,4 @@
+# Модели, встроенные в приложение. Строка: <папка/файл в assets> <размер в байтах, примерно> <URL>
+# Скачиваются при сборке один раз в build/modelAssets (в git их нет: GitHub не принимает файлы > 100 МБ).
+whisper/ggml-base-q5_1.bin 59700000 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
+whisper/ggml-small-q5_1.bin 190000000 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin

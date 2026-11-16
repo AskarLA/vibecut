@@ -1,7 +1,11 @@
 package com.vibecut.app.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,6 +67,7 @@ fun ProjectsGrid(
     onDuplicate: (String) -> Unit,
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onNew: (() -> Unit)? = null,
 ) {
     if (projects.isEmpty()) {
         Box(
@@ -72,11 +77,13 @@ fun ProjectsGrid(
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Пока пусто", color = VC.Fg, fontWeight = FontWeight.SemiBold)
                 Text("Создайте первый проект — он появится здесь", color = VC.Mute, fontSize = 13.sp)
+                if (onNew != null) VcButton("Новый проект", Modifier.padding(top = 8.dp), onClick = onNew)
             }
         }
         return
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        VcHint("Удерживайте проект, чтобы переименовать, дублировать или удалить")
         projects.chunked(2).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 row.forEach { p ->
@@ -89,6 +96,7 @@ fun ProjectsGrid(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PgCard(
     p: ProjectSummary,
@@ -102,9 +110,10 @@ private fun PgCard(
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
+    val haptic = LocalHapticFeedback.current
 
     Column(
-        modifier.clip(shape).background(VC.Panel).border(1.dp, VC.Line, shape).clickable { onOpen(p.id) }
+        modifier.clip(shape).background(VC.Panel).border(1.dp, VC.Line, shape).combinedClickable(onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }) { onOpen(p.id) }
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(4f / 5f)) {
             val thumb by produceState<ImageBitmap?>(null, p.thumbPath) {
@@ -157,7 +166,7 @@ private fun PgCard(
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(p.name, color = VC.Fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(pgDate(p.updatedAt), color = VC.Mute, fontSize = 12.sp, maxLines = 1)
-            Text(pgClips(p.clipCount), color = VC.Mute.copy(alpha = .7f), fontSize = 11.sp, maxLines = 1)
+            Text(pgClips(p.clipCount), color = VC.Mute, fontSize = 12.sp, maxLines = 1)
         }
     }
 
@@ -229,6 +238,7 @@ private fun pgDate(t: Long): String {
     val diff = now - t
     if (diff < 60_000) return "Только что"
     if (diff < 3_600_000) return "${diff / 60_000} мин назад"
+    if (diff < 86_400_000L * 7 && diff >= 86_400_000L * 2) return "${diff / 86_400_000L} дн назад"
     val ru = Locale.forLanguageTag("ru")
     val d = Date(t)
     val today = Calendar.getInstance().apply {

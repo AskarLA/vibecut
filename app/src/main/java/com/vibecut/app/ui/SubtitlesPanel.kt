@@ -56,18 +56,7 @@ fun SubtitlesPanel(
         Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Автосубтитры", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime)
-                    .clickable { onDone() }.padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center
-            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
-        }
-
+        VcPanelHeader("Автосубтитры", onDone)
         when (state) {
             SubtitlesUiState.Ready -> {
                 SbHint("Речь распознаётся на телефоне, без интернета. На длинном видео это займёт время")

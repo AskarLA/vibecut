@@ -1,5 +1,6 @@
 package com.vibecut.app.ui
 
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -96,14 +97,14 @@ fun GradePanel(
     ) {
         // Шапка
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Цветокор", color = VC.Fg, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Text("Цветокор", color = VC.Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             GrChip("До / После", bypass) { onBypassChange(!bypass) }
             GrChip("Сбросить", false) { onChange(ColorGrade.NEUTRAL) }
             Box(
                 Modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(VC.Lime)
                     .clickable { onDone() }.padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center
-            ) { Text("Готово", color = VC.Ink, fontSize = 13.sp) }
+            ) { Text("Готово", color = VC.Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
         }
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             Spacer(Modifier.height(8.dp))

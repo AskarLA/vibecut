@@ -73,7 +73,7 @@ fun HomeScreen(
             Box(
                 Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(VC.Lime),
                 contentAlignment = Alignment.Center
-            ) { Icon(Icons.Rounded.PlayArrow, null, tint = VC.Ink, modifier = Modifier.size(22.dp)) }
+            ) { Icon(Icons.Rounded.PlayArrow, "VibeCut", tint = VC.Ink, modifier = Modifier.size(22.dp)) }
             Spacer(Modifier.width(9.dp))
             Text("Vibe", color = VC.Fg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
             Text("Cut", color = VC.Lime, fontSize = 23.sp, fontWeight = FontWeight.Bold)
@@ -125,6 +125,7 @@ fun HomeScreen(
             onRename = onRenameProject,
             onDuplicate = onDuplicateProject,
             onDelete = onDeleteProject,
+            onNew = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
         )
         Spacer(Modifier.height(24.dp))
     }

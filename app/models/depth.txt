@@ -1,0 +1,2 @@
+# Depth Anything V2 Small (Apache-2.0), ONNX int8 (27 МБ): onnx-community/depth-anything-v2-small
+depth/depth_anything_v2_small_q8.onnx 27258801 https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx

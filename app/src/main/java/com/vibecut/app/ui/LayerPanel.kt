@@ -38,14 +38,7 @@ fun LayerPanel(
     onDone: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Слой", color = VC.Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Box(
-                Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime)
-                    .clickable { onDone() }.padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center
-            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
-        }
+        VcPanelHeader("Слой", onDone)
         Text(
             "Двигайте и масштабируйте слой пальцами на превью",
             color = VC.Mute, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)

@@ -1,0 +1,3 @@
+# Модели MediaPipe (Apache-2.0): маска человека и детектор лица. Строка: <путь в assets> <размер в байтах> <URL>
+mediapipe/selfie_multiclass_256x256.tflite 16371837 https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
+mediapipe/blaze_face_short_range.tflite 229746 https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite

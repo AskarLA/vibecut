@@ -1,8 +1,11 @@
+import org.gradle.api.file.ConfigurableFileCollection
+import java.io.File
 import java.net.URL
 import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.TaskAction
 
 plugins {
@@ -18,37 +21,41 @@ val keystoreProps = Properties().apply {
 val hasUploadKey = keystoreProps.getProperty("storeFile") != null
 
 // Модели Whisper вшиваются в приложение (assets/whisper/). В git их нет: качаются один раз в build/.
-abstract class FetchWhisperModels : DefaultTask() {
+/**
+ * Встроенные ИИ-модели: списки — txt-файлы в папке app/models, строка — «<путь в assets> <размер, байт> <URL>».
+ * (Путь со звёздочкой в комментарии открыл бы вложенный комментарий Kotlin и спрятал бы весь блок android.)
+ * Качаются один раз в build/modelAssets и попадают в assets приложения; в git их нет.
+ */
+abstract class FetchModels : DefaultTask() {
+    @get:InputFiles
+    abstract val manifests: ConfigurableFileCollection
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun fetch() {
-        val dir = outputDir.get().asFile.resolve("whisper").apply { mkdirs() }
-        // имя файла -> ожидаемый размер, байт
-        val models = mapOf("ggml-base-q5_1.bin" to 59_700_000L, "ggml-small-q5_1.bin" to 190_000_000L)
-        for ((name, size) in models) {
-            val target = dir.resolve(name)
+        val root = outputDir.get().asFile
+        for (line in manifests.files.sortedBy { it.name }.flatMap { it.readLines() }) {
+            val l = line.trim()
+            if (l.isEmpty() || l.startsWith("#")) continue
+            val (path, sizeStr, url) = l.split(Regex("""\s+"""), limit = 3)
+            val size = sizeStr.toLong()
+            val target = root.resolve(path).apply { parentFile.mkdirs() }
             if (target.isFile && target.length() > size * 0.9) continue
-            val part = dir.resolve("$name.part")
-            logger.lifecycle("Скачиваю $name ...")
-            URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$name").openStream().use { i ->
-                part.outputStream().use { o -> i.copyTo(o) }
-            }
-            check(part.length() > size * 0.9) { "$name скачан не полностью (${part.length()} байт)" }
+            val part = File(target.path + ".part")
+            logger.lifecycle("Скачиваю модель $path ...")
+            URL(url).openStream().use { i -> part.outputStream().use { o -> i.copyTo(o) } }
+            check(part.length() > size * 0.9) { "$path скачан не полностью (${part.length()} байт)" }
             target.delete()
-            check(part.renameTo(target)) { "Не удалось переименовать $name" }
+            check(part.renameTo(target)) { "Не удалось переименовать $path" }
         }
     }
 }
 
-val fetchWhisperModels = tasks.register<FetchWhisperModels>("fetchWhisperModels") {
-    outputDir.set(layout.buildDirectory.dir("whisperAssets"))
-    // Не качать повторно, если оба файла на месте.
-    outputs.upToDateWhen {
-        val d = outputDir.get().asFile.resolve("whisper")
-        d.resolve("ggml-base-q5_1.bin").isFile && d.resolve("ggml-small-q5_1.bin").isFile
-    }
+val fetchModels = tasks.register<FetchModels>("fetchModels") {
+    manifests.from(fileTree("models") { include("*.txt") })
+    outputDir.set(layout.buildDirectory.dir("modelAssets"))
 }
 
 android {
@@ -78,7 +85,8 @@ android {
     }
 
     // Модели .bin лежат в assets без сжатия: быстрее копируются и не раздуваются.
-    androidResources { noCompress += "bin" }
+    // Модели нейросетей храним без сжатия: читаются напрямую и не тратят время на распаковку.
+    androidResources { noCompress += listOf("bin", "onnx", "tflite", "task") }
 
     signingConfigs {
         if (hasUploadKey) create("upload") {
@@ -114,7 +122,7 @@ android {
 
 androidComponents {
     onVariants { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(fetchWhisperModels, FetchWhisperModels::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(fetchModels, FetchModels::outputDir)
     }
 }
 
@@ -135,6 +143,10 @@ dependencies {
     implementation(libs.media3.ui)
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)
+
+    // ИИ на телефоне: MediaPipe — вырезание человека, лицо и тело; ONNX Runtime — RIFE, глубина, разделение трека.
+    implementation("com.google.mediapipe:tasks-vision:0.10.21")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
     // Подписка PRO и реклама за награду
     implementation(libs.billing.ktx)

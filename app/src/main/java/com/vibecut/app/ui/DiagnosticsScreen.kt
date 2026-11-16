@@ -119,7 +119,7 @@ fun DiagnosticsScreen(firstClipUri: Uri?, onBack: () -> Unit) {
         }
 
         DiagGroup("Последние ошибки") {
-            if (errors.isEmpty()) Text("пока пусто", color = VC.Mute, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            if (errors.isEmpty()) Text("Ошибок нет — всё в порядке", color = VC.Mute, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
             errors.asReversed().forEach { Text(it, color = DiagRed, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
             DiagButton("Обновить") { errors = Diagnostics.entries }
         }

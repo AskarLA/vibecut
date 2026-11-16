@@ -1,0 +1,878 @@
+package com.vibecut.app.ai
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import com.vibecut.app.audio.Subtitles
+import com.vibecut.app.audio.Subtitles.SubLine
+import com.vibecut.app.model.Clip
+import com.vibecut.app.model.Easing
+import com.vibecut.app.model.Keyframe
+import com.vibecut.app.model.Keyframes
+import com.vibecut.app.model.Project
+import com.vibecut.app.model.ProjectStore
+import com.vibecut.app.model.TextAnim
+import com.vibecut.app.model.TextLayer
+import com.vibecut.app.model.TextLayers
+import com.vibecut.app.model.Track
+import com.vibecut.app.model.Transform
+import com.vibecut.app.model.Transition
+import com.vibecut.app.model.TransitionType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+enum class HighlightMode(val title: String) {
+    PODCAST("Подкаст / интервью"), FILM("Фильм / экшен")
+}
+
+/** Найденный момент. Время — в исходном видео (мс). keepRanges — куски без пауз внутри [startMs, endMs). */
+data class Highlight(
+    val startMs: Long,
+    val endMs: Long,
+    val score: Float,
+    val title: String,
+    val reasons: List<String>,
+    val keepRanges: List<LongRange>,
+)
+
+/**
+ * Поиск лучших моментов длинного видео и сборка из них вертикальных шортов. Всё на телефоне.
+ *
+ * Оценка PODCAST (окна 0,6–1,25 длины ролика, границы по концам предложений; без расшифровки — по паузам):
+ *  - вариативность громкости речи (коэффициент вариации энергии речевых кадров);
+ *  - темп речи (слов в секунду);
+ *  - «?» и «!» на 10 с;
+ *  - сильные слова из списка (STRONG_STEMS) на 10 с;
+ *  - всплески громкости без слов (смех, реакция);
+ *  - общая громкость;
+ *  - бонус «крючка», если окно начинается с вопроса, восклицания или сильного слова;
+ *  - множитель за долю речи: окно, где много тишины, штрафуется.
+ *  Окна не пересекаются: берём жадно по убыванию счёта.
+ * Оценка FILM (окна 10–30 с): 0,45 движение (разница миниатюр) + 0,30 пики громкости + 0,25 плотность смен кадра.
+ */
+object Highlights {
+    const val ENV_STEP_MS = 50L
+
+    private const val MIN_PAUSE_MS = 700L   // пауза длиннее вырезается
+    private const val PAUSE_PAD_MS = 100L   // сколько тишины оставляем у слов с каждой стороны
+    private const val MAX_HOLE_MS = 4_000L  // дыра между предложениями внутри окна
+    private const val THUMB_SIDE = 64
+    private const val THUMB_STEP_MS = 500L
+    private const val ACCENT_ZOOM = 0.08f
+    private const val ACCENT_UP_MS = 250L
+    private const val ACCENT_DOWN_MS = 350L
+
+    private val STRONG_STEMS = listOf(
+        "невероятн", "никогда", "самое", "самый", "самая", "правда", "секрет", "смешн", "ужас", "шок",
+        "кошмар", "потрясающ", "безумн", "честно", "внимание", "представь", "миллион", "лучш", "худш",
+        "опасн", "главное", "всегда", "обман", "страшн", "круто", "офигенн", "вау", "ого",
+    )
+
+    /** Расшифровка по найденным моментам: нужна buildProject, чтобы не распознавать заново. Ключ — uri+диапазон. */
+    private val transcripts = ConcurrentHashMap<String, List<SubLine>>()
+    private fun tKey(uri: Uri, s: Long, e: Long) = "$uri|$s|$e"
+
+    // ======================================================================================
+    // Анализ
+    // ======================================================================================
+
+    /**
+     * Анализ исходника. PODCAST: огибающая громкости (декодируем один раз), кандидаты по энергии,
+     * Whisper только на топ-3×count окон, ранжирование по предложениям. FILM: громкость + миниатюры
+     * раз в 500 мс (движение, смены кадра), без Whisper. Миниатюры для PODCAST не нужны — их нет.
+     */
+    suspend fun analyze(
+        context: Context, uri: Uri, mode: HighlightMode, targetLenMs: Long, count: Int,
+        onProgress: (Float, String) -> Unit,
+    ): List<Highlight> = withContext(Dispatchers.IO) {
+        val clip = Clip.load(context, uri) ?: error("Не удалось открыть видео")
+        val dur = clip.sourceMs
+        onProgress(0f, "Слушаю звук…")
+        val env = decodeEnvelope(context, uri, 0L, Long.MAX_VALUE) { onProgress(0.3f * it, "Слушаю звук…") }
+        if (env == null && mode == HighlightMode.PODCAST) error("В файле нет звуковой дорожки")
+        val rms = env?.rms ?: FloatArray((dur / ENV_STEP_MS).toInt().coerceAtLeast(1))
+
+        if (mode == HighlightMode.FILM) {
+            // Не больше ~3000 миниатюр: на очень длинных видео шаг растёт кратно 500 мс.
+            val step = if (dur / THUMB_STEP_MS <= 3000) THUMB_STEP_MS else (dur / 3000 / THUMB_STEP_MS + 1) * THUMB_STEP_MS
+            val scene = sceneProfile(context, uri, 0L, dur, step) { onProgress(0.3f + 0.65f * it, "Смотрю видео…") }
+            onProgress(0.97f, "Ищу лучшие куски…")
+            val res = rankFilm(rms, ENV_STEP_MS, scene.motion, scene.stepMs, scene.cuts, targetLenMs, count)
+            onProgress(1f, "Готово")
+            return@withContext res
+        }
+
+        // Кандидаты по энергии → Whisper только на них.
+        onProgress(0.3f, "Расшифровываю речь…")
+        val regionMs = (targetLenMs * 8 / 5).coerceIn(30_000L, 90_000L)
+        val regions = if (dur <= regionMs * 6 / 5) listOf(0L until dur)
+        else candidateRegions(rms, ENV_STEP_MS, regionMs, count * 3)
+        val clips = regions.map { clip.copy(startMs = it.first, endMs = min(dur, it.last + 1)) }
+        val lines = try {
+            val starts = Track.starts(clips)
+            val raw = Subtitles.recognize(context, clips, { onProgress(0.3f + 0.6f * it, "Расшифровываю речь…") })
+            // Проектное время → исходное; у краёв регионов предложения обрезаны — отбрасываем.
+            raw.mapNotNull { l ->
+                val k = (clips.indices).lastOrNull { starts[it] <= l.startMs } ?: return@mapNotNull null
+                val c = clips[k]
+                val s = l.startMs - starts[k] + c.startMs
+                val e = l.endMs - starts[k] + c.startMs
+                val headCut = c.startMs > 0 && s < c.startMs + 3_000
+                val tailCut = c.endMs < dur && e > c.endMs - 2_000
+                if (headCut || tailCut) null else SubLine(s, e, l.text)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList() // без модели — ранжируем по энергии и паузам
+        }
+        onProgress(0.92f, "Ищу лучшие куски…")
+        val res = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count)
+        for (h in res) {
+            transcripts[tKey(uri, h.startMs, h.endMs)] = lines.filter { it.endMs > h.startMs && it.startMs < h.endMs }
+        }
+        onProgress(1f, "Готово")
+        res
+    }
+
+    // ======================================================================================
+    // Чистые функции оценки (без Android) — их проверяет HighlightsTest
+    // ======================================================================================
+
+    /** Порог речи: ниже — пауза. Относительный, чтобы работать и на тихих, и на громких записях. */
+    fun speechThreshold(env: FloatArray): Float {
+        val p95 = percentile(env, 0.95f)
+        if (p95 <= 0f) return 1f
+        return max(percentile(env, 0.10f) * 3f, p95 * 0.08f)
+    }
+
+    /**
+     * Куски [startMs, endMs) без пауз: тишина дольше 0,7 с вырезается, у слов остаётся по 100 мс.
+     * Пустой результат невозможен: если всё вырезалось, возвращается весь диапазон.
+     */
+    fun keepRanges(
+        env: FloatArray, stepMs: Long, startMs: Long, endMs: Long, thr: Float = speechThreshold(env),
+    ): List<LongRange> {
+        val a = (startMs / stepMs).toInt().coerceIn(0, env.size)
+        val b = ((endMs + stepMs - 1) / stepMs).toInt().coerceIn(a, env.size)
+        val cuts = ArrayList<LongRange>()
+        var i = a
+        while (i < b) {
+            if (env[i] >= thr) { i++; continue }
+            var j = i
+            while (j < b && env[j] < thr) j++
+            if ((j - i) * stepMs > MIN_PAUSE_MS) {
+                val from = if (i == a) startMs else i * stepMs + PAUSE_PAD_MS
+                val to = if (j == b) endMs else j * stepMs - PAUSE_PAD_MS
+                if (to > from) cuts.add(from until to)
+            }
+            i = j
+        }
+        val keeps = ArrayList<LongRange>()
+        var pos = startMs
+        for (c in cuts) {
+            if (c.first > pos) keeps.add(pos until c.first)
+            pos = c.last + 1
+        }
+        if (pos < endMs) keeps.add(pos until endMs)
+        val res = keeps.filter { it.last + 1 - it.first >= Clip.MIN_MS }
+        return res.ifEmpty { listOf(startMs until endMs) }
+    }
+
+    /** Регионы для Whisper: окна по [regionMs] с шагом 5 с, лучшие по «речь × громкость × живость», без пересечений. */
+    fun candidateRegions(env: FloatArray, stepMs: Long, regionMs: Long, n: Int): List<LongRange> {
+        val total = env.size * stepMs
+        if (total <= regionMs) return listOf(0L until total)
+        val thr = speechThreshold(env)
+        val p95 = percentile(env, 0.95f).takeIf { it > 0f } ?: 1f
+        val pre = Prefix(env, thr)
+        val w = (regionMs / stepMs).toInt()
+        val stride = (5_000L / stepMs).toInt()
+        val scored = ArrayList<Pair<Float, Int>>()
+        var s = 0
+        while (s + w <= env.size) {
+            val ratio = pre.count(s, s + w).toFloat() / w
+            val mean = pre.mean(s, s + w) / p95
+            val cv = pre.cv(s, s + w)
+            scored.add((ratio * (0.6f * mean.coerceIn(0f, 1f) + 0.4f * cv.coerceIn(0f, 1f))) to s)
+            s += stride
+        }
+        val chosen = ArrayList<Int>()
+        for ((_, st) in scored.sortedByDescending { it.first }) {
+            if (chosen.size >= n) break
+            if (chosen.none { abs(it - st) < w }) chosen.add(st)
+        }
+        return chosen.sorted().map { (it * stepMs) until (it + w) * stepMs }
+    }
+
+    /** Предложение расшифровки (или речевой кусок между паузами, если расшифровки нет). */
+    class Sentence(val startMs: Long, val endMs: Long, val text: String) {
+        val words: Int get() = text.split(' ').count { it.isNotBlank() }
+    }
+
+    /** Строки Whisper → предложения: конец на «. ? ! …», на паузе > 0,7 с или после 8 строк. */
+    fun sentences(lines: List<SubLine>): List<Sentence> {
+        val res = ArrayList<Sentence>()
+        var cur = ArrayList<SubLine>()
+        fun close() {
+            if (cur.isEmpty()) return
+            res.add(Sentence(cur.first().startMs, cur.last().endMs, cur.joinToString(" ") { it.text.trim() }))
+            cur = ArrayList()
+        }
+        val sorted = lines.sortedBy { it.startMs }
+        for ((i, l) in sorted.withIndex()) {
+            cur.add(l)
+            val next = sorted.getOrNull(i + 1)
+            val t = l.text.trimEnd()
+            val endsSentence = t.endsWith(".") || t.endsWith("?") || t.endsWith("!") || t.endsWith("…")
+            if (endsSentence || next == null || next.startMs - l.endMs > 700 || cur.size >= 8) close()
+        }
+        return res
+    }
+
+    private fun pseudoSentences(env: FloatArray, stepMs: Long, thr: Float): List<Sentence> {
+        val res = ArrayList<Sentence>()
+        var i = 0
+        while (i < env.size) {
+            if (env[i] < thr) { i++; continue }
+            var j = i
+            var quiet = 0
+            var lastLoud = i
+            while (j < env.size && quiet * stepMs < 400) {
+                if (env[j] >= thr) { quiet = 0; lastLoud = j } else quiet++
+                j++
+            }
+            if ((lastLoud - i + 1) * stepMs >= 500) res.add(Sentence(i * stepMs, (lastLoud + 1) * stepMs, ""))
+            i = j
+        }
+        return res
+    }
+
+    private class Prefix(env: FloatArray, thr: Float) {
+        private val cnt = IntArray(env.size + 1)
+        private val sum = DoubleArray(env.size + 1)
+        private val sq = DoubleArray(env.size + 1)
+        init {
+            for (i in env.indices) {
+                val sp = env[i] >= thr
+                cnt[i + 1] = cnt[i] + if (sp) 1 else 0
+                sum[i + 1] = sum[i] + if (sp) env[i] else 0f
+                sq[i + 1] = sq[i] + if (sp) env[i].toDouble() * env[i] else 0.0
+            }
+        }
+        fun count(a: Int, b: Int) = cnt[b] - cnt[a]
+        fun mean(a: Int, b: Int): Float {
+            val n = count(a, b)
+            return if (n == 0) 0f else ((sum[b] - sum[a]) / n).toFloat()
+        }
+        /** Коэффициент вариации энергии речевых кадров. */
+        fun cv(a: Int, b: Int): Float {
+            val n = count(a, b)
+            if (n < 2) return 0f
+            val m = (sum[b] - sum[a]) / n
+            if (m <= 0.0) return 0f
+            val v = ((sq[b] - sq[a]) / n - m * m).coerceAtLeast(0.0)
+            return (sqrt(v) / m).toFloat()
+        }
+    }
+
+    private fun strongCount(text: String): Int {
+        val t = text.lowercase()
+        return t.split(' ').count { w -> STRONG_STEMS.any { w.contains(it) } }
+    }
+
+    private fun clamp01(x: Float) = x.coerceIn(0f, 1f)
+
+    /**
+     * Лучшие окна подкаста. env — RMS по [stepMs] от начала видео, lines — расшифровка в исходном времени
+     * (может быть пустой: тогда границы берутся по паузам, а текстовые признаки равны нулю).
+     */
+    fun rankPodcast(env: FloatArray, stepMs: Long, lines: List<SubLine>, targetLenMs: Long, count: Int): List<Highlight> {
+        if (env.isEmpty() || count <= 0) return emptyList()
+        val total = env.size * stepMs
+        val thr = speechThreshold(env)
+        val p95 = percentile(env, 0.95f).takeIf { it > 0f } ?: 1f
+        val loudThr = percentile(env, 0.90f)
+        val pre = Prefix(env, thr)
+        val sents = sentences(lines).ifEmpty { pseudoSentences(env, stepMs, thr) }
+        if (sents.isEmpty()) return emptyList()
+
+        // Всплески громкости вне слов (смех, реакция): серия громких кадров 0,25–4 с без текста.
+        val bursts = ArrayList<LongRange>()
+        if (lines.isNotEmpty()) {
+            val covered = BooleanArray(env.size)
+            for (l in lines) {
+                val a = ((l.startMs - 250) / stepMs).toInt().coerceIn(0, env.size)
+                val b = ((l.endMs + 250) / stepMs + 1).toInt().coerceIn(a, env.size)
+                for (i in a until b) covered[i] = true
+            }
+            var i = 0
+            while (i < env.size) {
+                if (env[i] > loudThr && !covered[i]) {
+                    var j = i
+                    while (j < env.size && env[j] > loudThr && !covered[j]) j++
+                    val len = (j - i) * stepMs
+                    if (len in 250L..4000L) bursts.add((i * stepMs) until (j * stepMs))
+                    i = j
+                } else i++
+            }
+        }
+
+        val lo = (targetLenMs * 3 / 5).coerceIn(10_000L, 90_000L)
+        val hi = (targetLenMs * 5 / 4).coerceIn(lo + 5_000L, 100_000L)
+
+        class Cand(val i: Int, val j: Int, val start: Long, val end: Long, val score: Float, val reasons: List<String>)
+        val cands = ArrayList<Cand>()
+        for (i in sents.indices) {
+            var words = 0; var q = 0; var ex = 0; var strong = 0
+            for (j in i until sents.size) {
+                val s = sents[j]
+                if (j > i && s.startMs - sents[j - 1].endMs > MAX_HOLE_MS) break
+                val len = s.endMs - sents[i].startMs
+                if (len > hi) break
+                words += s.words
+                q += s.text.count { it == '?' }
+                ex += s.text.count { it == '!' }
+                strong += strongCount(s.text)
+                if (len < lo) continue
+
+                val a = (sents[i].startMs / stepMs).toInt().coerceIn(0, env.size)
+                val b = (s.endMs / stepMs + 1).toInt().coerceIn(a, env.size)
+                if (b - a < 2) continue
+                val sec = len / 1000f
+                val speechSec = pre.count(a, b) * stepMs / 1000f
+                val ratio = clamp01(speechSec * 1000f / len)
+                val sVar = clamp01(pre.cv(a, b) / 1.0f)
+                val wps = if (speechSec > 0) words / speechSec else 0f
+                val sRate = if (words == 0) 0f else clamp01((wps - 1.5f) / 2f)
+                val sPunct = clamp01((q + 0.8f * ex) / (sec / 10f) / 1.5f)
+                val sStrong = clamp01(strong / (sec / 10f) / 2f)
+                val nBursts = bursts.count { it.first >= sents[i].startMs && it.last < s.endMs }
+                val sLaugh = clamp01(nBursts / 2f)
+                val sLoud = clamp01(pre.mean(a, b) / p95)
+                val first = sents[i].text
+                val hook = first.contains('?') || first.contains('!') || strongCount(first) > 0
+                val raw = 0.18f * sVar + 0.20f * sRate + 0.20f * sPunct + 0.18f * sStrong +
+                    0.08f * sLaugh + 0.08f * sLoud + (if (hook) 0.18f else 0f)
+                val score = (raw * (0.5f + 0.5f * clamp01(ratio / 0.7f))).coerceIn(0f, 1f)
+                val reasons = ArrayList<String>()
+                if (hook) reasons.add("Цепляющее начало")
+                if (sPunct > 0.3f) reasons.add("Вопросы и восклицания")
+                if (sStrong > 0.3f) reasons.add("Яркие слова")
+                if (sRate > 0.6f) reasons.add("Быстрая речь")
+                if (sVar > 0.6f) reasons.add("Эмоциональная подача")
+                if (sLaugh > 0f) reasons.add("Смех / реакция")
+                if (sLoud > 0.8f) reasons.add("Громко")
+                cands.add(
+                    Cand(i, j, (sents[i].startMs - 150).coerceAtLeast(0L), (s.endMs + 300).coerceAtMost(total), score, reasons.take(4))
+                )
+            }
+        }
+        val picked = ArrayList<Cand>()
+        for (c in cands.sortedByDescending { it.score }) {
+            if (picked.size >= count) break
+            if (picked.none { it.start < c.end && c.start < it.end }) picked.add(c)
+        }
+        return picked.map { c ->
+            val inside = sents.subList(c.i, c.j + 1)
+            Highlight(c.start, c.end, c.score, titleOf(inside), c.reasons, keepRanges(env, stepMs, c.start, c.end, thr))
+        }
+    }
+
+    /** Название: первое «сильное» предложение (вопрос, восклицание, яркое слово), иначе первое длинное; ≤ 60 символов. */
+    private fun titleOf(inside: List<Sentence>): String {
+        val pick = inside.firstOrNull { it.text.contains('?') || it.text.contains('!') || strongCount(it.text) > 0 }
+            ?: inside.firstOrNull { it.words >= 4 } ?: inside.first()
+        val t = pick.text.trim()
+        if (t.isEmpty()) return "Момент"
+        if (t.length <= 60) return t
+        val cut = t.substring(0, 59).substringBeforeLast(' ', t.substring(0, 59))
+        return cut.trimEnd(',', '.', ' ') + "…"
+    }
+
+    /**
+     * Лучшие окна для фильма. motion — разница соседних миниатюр с шагом [motionStepMs], cuts — времена смен кадра.
+     * Окно: 0,45 движение (нормировано по p95) + 0,30 громкость (p95 в окне / p95 всего) + 0,25 смены кадра (до 2 на 10 с).
+     */
+    fun rankFilm(
+        env: FloatArray, envStepMs: Long, motion: FloatArray, motionStepMs: Long, cuts: List<Long>,
+        targetLenMs: Long, count: Int,
+    ): List<Highlight> {
+        val total = max(env.size * envStepMs, motion.size * motionStepMs)
+        val len = targetLenMs.coerceIn(10_000L, 30_000L).coerceAtMost(total)
+        if (total <= 0 || count <= 0) return emptyList()
+        val mp95 = percentile(motion, 0.95f).takeIf { it > 0f } ?: 1f
+        val ep95 = percentile(env, 0.95f).takeIf { it > 0f } ?: 1f
+        val stride = 1_000L
+        class W(val s: Long, val score: Float, val reasons: List<String>)
+        val ws = ArrayList<W>()
+        var s = 0L
+        while (s + len <= total) {
+            val e = s + len
+            val ma = (s / motionStepMs).toInt().coerceIn(0, motion.size)
+            val mb = (e / motionStepMs).toInt().coerceIn(ma, motion.size)
+            val mot = if (mb > ma) clamp01(motion.slice(ma until mb).average().toFloat() / mp95 * 0.6f) else 0f
+            val ea = (s / envStepMs).toInt().coerceIn(0, env.size)
+            val eb = (e / envStepMs).toInt().coerceIn(ea, env.size)
+            val loud = if (eb > ea) clamp01(percentile(env.copyOfRange(ea, eb), 0.95f) / ep95) else 0f
+            val nCuts = cuts.count { it in s until e }
+            val cutD = clamp01(nCuts / (len / 10_000f) / 2f)
+            val score = 0.45f * mot + 0.30f * loud + 0.25f * cutD
+            val r = ArrayList<String>()
+            if (mot > 0.5f) r.add("Много движения")
+            if (loud > 0.8f) r.add("Громкие моменты")
+            if (cutD > 0.4f) r.add("Частые смены кадра")
+            ws.add(W(s, score, r))
+            s += stride
+        }
+        val picked = ArrayList<W>()
+        for (w in ws.sortedByDescending { it.score }) {
+            if (picked.size >= count) break
+            if (picked.none { abs(it.s - w.s) < len }) picked.add(w)
+        }
+        return picked.map {
+            val sec = it.s / 1000
+            Highlight(
+                it.s, it.s + len, it.score, "Момент %d:%02d".format(sec / 60, sec % 60), it.reasons,
+                listOf(it.s until it.s + len),
+            )
+        }
+    }
+
+    private fun percentile(a: FloatArray, p: Float): Float {
+        if (a.isEmpty()) return 0f
+        val s = a.copyOf().also { it.sort() }
+        return s[((s.size - 1) * p).toInt().coerceIn(0, s.size - 1)]
+    }
+
+    // ======================================================================================
+    // Сборка проекта
+    // ======================================================================================
+
+    /**
+     * Шорт из момента: куски keepRanges подряд, кадрирование 9:16 (по говорящему через Tracking, иначе по центру),
+     * наезды на акцентах, для PODCAST — субтитры по словам; для FILM — переходы на сменах кадра.
+     */
+    suspend fun buildProject(
+        context: Context, uri: Uri, h: Highlight, mode: HighlightMode, store: ProjectStore,
+    ): Project = withContext(Dispatchers.IO) {
+        val src = Clip.load(context, uri) ?: error("Не удалось открыть видео")
+        val aspect = videoAspect(context, uri)
+        val fill = fillScale(aspect)
+        val keeps = h.keepRanges
+            .map { it.first.coerceIn(0L, src.sourceMs) until it.last.plus(1).coerceIn(0L, src.sourceMs) }
+            .filter { it.last + 1 - it.first >= Clip.MIN_MS }
+            .ifEmpty { listOf(h.startMs.coerceAtLeast(0L) until h.endMs.coerceAtMost(src.sourceMs)) }
+        val pre = keeps.runningFold(0L) { acc, r -> acc + (r.last + 1 - r.first) }
+
+        // Куски дорожки. Для FILM каждый кусок режется по сменам кадра (потом на них будут переходы).
+        var pieces: List<LongRange> = keeps
+        if (mode == HighlightMode.FILM) {
+            val scene = try {
+                sceneProfile(context, uri, h.startMs, min(h.endMs, src.sourceMs), THUMB_STEP_MS) {}
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            val cuts = scene?.cuts.orEmpty()
+            pieces = keeps.flatMap { r ->
+                val inner = cuts.filter { it - r.first >= 1500 && r.last + 1 - it >= 1500 }
+                var prev = r.first
+                val out = ArrayList<LongRange>()
+                var last = Long.MIN_VALUE
+                for (c in inner) {
+                    if (last != Long.MIN_VALUE && c - last < 1500) continue
+                    out.add(prev until c); prev = c; last = c
+                }
+                out.add(prev until r.last + 1)
+                out
+            }
+        }
+        var clips = pieces.map { src.copy(id = Clip.nextId(), startMs = it.first, endMs = it.last + 1) }
+
+        // Автокадрирование по говорящему: один анализ на весь момент.
+        val trackClip = src.copy(id = Clip.nextId(), startMs = h.startMs.coerceAtLeast(0L), endMs = min(h.endMs, src.sourceMs))
+        val track = try {
+            Tracking.analyze(context, trackClip) { _ -> }
+        } catch (e: CancellationException) { throw e } catch (e: Throwable) { emptyList() }
+
+        // Транскрипт и акценты (PODCAST).
+        val lines: List<SubLine> = if (mode == HighlightMode.PODCAST) loadLines(context, uri, src, h) else emptyList()
+        val accentsSrc = if (mode == HighlightMode.PODCAST) accentTimes(context, uri, h, lines) else emptyList()
+
+        fun toProject(t: Long): Long? {
+            val k = keeps.indexOfFirst { t >= it.first && t <= it.last }
+            return if (k < 0) null else pre[k] + (t - keeps[k].first)
+        }
+        val accentsProject = accentsSrc.mapNotNull { toProject(it) }
+
+        // Ключи на каждом куске: базовое кадрирование + наезды.
+        val starts = Track.starts(clips)
+        clips = clips.mapIndexed { i, c ->
+            val base = try {
+                if (track.isEmpty()) emptyList() else Tracking.autoReframe(c, track, aspect)
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) { emptyList() }
+            val local = accentsProject.map { it - starts[i] }.filter { it in 0 until c.lengthMs }
+            c.copy(keyframes = withAccents(base, fill, c.lengthMs, local))
+        }
+
+        // Переходы на сменах кадра (FILM): между кусками одного куска keepRanges.
+        if (mode == HighlightMode.FILM) {
+            val types = listOf(TransitionType.WHIP_LEFT, TransitionType.PUNCH_IN, TransitionType.WHIP_RIGHT, TransitionType.FLASH)
+            var n = 0
+            clips = clips.mapIndexed { i, c ->
+                val next = clips.getOrNull(i + 1)
+                if (next != null && pieces[i].last + 1 == pieces[i + 1].first && c.lengthMs >= 800 && next.lengthMs >= 800)
+                    c.copy(transitionOut = Transition(types[n++ % types.size], 250L))
+                else c
+            }
+        }
+
+        val total = Track.total(clips)
+        val texts = if (mode == HighlightMode.PODCAST) subtitleLayers(lines, keeps, pre, total) else emptyList()
+
+        val created = store.create("Шорт: " + h.title.take(40), clips)
+        val project = created.copy(texts = texts)
+        store.save(project, grabThumb(context, uri, h.startMs + 500))
+        project
+    }
+
+    /** Строки момента: из кэша analyze или заново через Whisper (без модели — пусто). */
+    private suspend fun loadLines(context: Context, uri: Uri, src: Clip, h: Highlight): List<SubLine> {
+        transcripts[tKey(uri, h.startMs, h.endMs)]?.let { return it }
+        return try {
+            val c = src.copy(id = Clip.nextId(), startMs = h.startMs.coerceAtLeast(0L), endMs = min(h.endMs, src.sourceMs))
+            Subtitles.recognize(context, listOf(c), {}).map { SubLine(it.startMs + c.startMs, it.endMs + c.startMs, it.text) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Моменты акцентов (исходное время): сильные слова и пики громкости, не чаще раза в 1,5 с. */
+    private suspend fun accentTimes(context: Context, uri: Uri, h: Highlight, lines: List<SubLine>): List<Long> {
+        val times = ArrayList<Long>()
+        for (l in lines) for (w in wordTimes(l)) {
+            if (w.text.contains('!') || w.text.contains('?') || strongCount(w.text) > 0) times.add(w.startMs)
+        }
+        val env = try {
+            decodeEnvelope(context, uri, h.startMs, h.endMs) {}
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+        if (env != null && env.rms.size > 10) {
+            val thr = percentile(env.rms, 0.9f)
+            for (i in 1 until env.rms.size - 1) {
+                val v = env.rms[i]
+                if (v > thr && v >= env.rms[i - 1] && v > env.rms[i + 1]) times.add(h.startMs + i * env.stepMs)
+            }
+        }
+        val res = ArrayList<Long>()
+        for (t in times.sorted()) if (res.isEmpty() || t - res.last() >= 1500) res.add(t)
+        return res
+    }
+
+    /**
+     * Добавляет к ключам кадрирования наезд +8 % (вверх 250 мс, назад 350 мс) на каждом акценте.
+     * Ключи пересэмплируются в точках исходных ключей и акцентов, интерполяция линейная.
+     */
+    fun withAccents(base: List<Keyframe>, fill: Float, lengthMs: Long, accentsMs: List<Long>): List<Keyframe> {
+        val fallback = Transform(scale = fill)
+        fun baseAt(t: Long) = if (base.isEmpty()) fallback else Keyframes.at(base, t)
+        if (accentsMs.isEmpty()) {
+            return base.ifEmpty { listOf(Keyframe(0, fallback, Easing.LINEAR), Keyframe(lengthMs, fallback, Easing.LINEAR)) }
+        }
+        fun pulse(t: Long): Float {
+            var m = 0f
+            for (a in accentsMs) {
+                val d = t - a
+                val p = when {
+                    d < 0 -> 0f
+                    d <= ACCENT_UP_MS -> d.toFloat() / ACCENT_UP_MS
+                    d <= ACCENT_UP_MS + ACCENT_DOWN_MS -> 1f - (d - ACCENT_UP_MS).toFloat() / ACCENT_DOWN_MS
+                    else -> 0f
+                }
+                m = max(m, p)
+            }
+            return m
+        }
+        val times = sortedSetOf(0L, lengthMs)
+        base.forEach { if (it.timeMs in 0..lengthMs) times.add(it.timeMs) }
+        for (a in accentsMs) {
+            times.add(a)
+            times.add((a + ACCENT_UP_MS).coerceAtMost(lengthMs))
+            times.add((a + ACCENT_UP_MS + ACCENT_DOWN_MS).coerceAtMost(lengthMs))
+        }
+        return times.map { t ->
+            val b = baseAt(t)
+            Keyframe(t, b.copy(scale = b.scale * (1f + ACCENT_ZOOM * pulse(t))), Easing.LINEAR)
+        }
+    }
+
+    private class WordT(val startMs: Long, val endMs: Long, val text: String)
+
+    /** Слова строки: время раздаётся пропорционально длине слов (Whisper отдаёт только строки). */
+    private fun wordTimes(l: SubLine): List<WordT> {
+        val ws = l.text.split(' ').filter { it.isNotBlank() }
+        if (ws.isEmpty()) return emptyList()
+        val weights = ws.map { it.count { c -> c.isLetterOrDigit() }.coerceAtLeast(1) + 1 }
+        val sum = weights.sum().toFloat()
+        var acc = 0
+        return ws.mapIndexed { i, w ->
+            val s = l.startMs + ((l.endMs - l.startMs) * acc / sum).toLong()
+            acc += weights[i]
+            val e = l.startMs + ((l.endMs - l.startMs) * acc / sum).toLong()
+            WordT(s, e, w)
+        }
+    }
+
+    /** Субтитры по словам: крупно, жирно, с плашкой, «выскок»; сильные слова — лаймовые. */
+    private fun subtitleLayers(lines: List<SubLine>, keeps: List<LongRange>, pre: List<Long>, total: Long): List<TextLayer> {
+        // Короткие слова (< 3 букв) склеиваем со следующим, чтобы не мигали.
+        val chunks = ArrayList<WordT>()
+        var pending: WordT? = null
+        for (w in lines.flatMap { wordTimes(it) }) {
+            val p = pending
+            val merged = if (p == null) w else WordT(p.startMs, w.endMs, p.text + " " + w.text)
+            if (merged.text.count { it.isLetterOrDigit() } < 3 && p == null) pending = merged
+            else { chunks.add(merged); pending = null }
+        }
+        pending?.let { chunks.add(it) }
+
+        class Placed(val s: Long, val e: Long, val text: String, val strong: Boolean)
+        val placed = ArrayList<Placed>()
+        for (c in chunks) {
+            val mid = (c.startMs + c.endMs) / 2
+            val k = keeps.indexOfFirst { mid >= it.first && mid <= it.last }
+            if (k < 0) continue
+            val s = pre[k] + (max(c.startMs, keeps[k].first) - keeps[k].first)
+            val e = pre[k] + (min(c.endMs, keeps[k].last + 1) - keeps[k].first)
+            val text = c.text.trim().trim('"', '«', '»', '(', ')').trimEnd('.', ',', ';', ':', '…')
+            if (text.isBlank()) continue
+            placed.add(Placed(s, max(e, s + 200), text, c.text.contains('!') || c.text.contains('?') || strongCount(c.text) > 0))
+        }
+        placed.sortBy { it.s }
+        return placed.mapIndexedNotNull { i, p ->
+            val nextStart = placed.getOrNull(i + 1)?.s ?: total
+            val end = min(p.e, nextStart).coerceAtMost(total)
+            if (end - p.s < 100) return@mapIndexedNotNull null
+            // Ширина кадра ограничивает размер: ~0,6 высоты шрифта на букву, заглавные шире.
+            val size = min(1.9f, 9.6f / p.text.length.coerceAtLeast(1))
+            TextLayer(
+                id = TextLayers.nextId(), text = p.text, startMs = p.s, endMs = end,
+                y = 0.2f, size = size,
+                colorArgb = if (p.strong) 0xFFB6FF3C.toInt() else 0xFFF4F5F0.toInt(),
+                bold = true, outline = true, outlineWidth = 0.12f, shadow = false, uppercase = true,
+                boxEnabled = true, boxColor = 0xFF000000.toInt(), boxOpacity = 0.5f,
+                animIn = TextAnim.POP, animInMs = 140L,
+            )
+        }
+    }
+
+    // ======================================================================================
+    // Работа с медиа
+    // ======================================================================================
+
+    class Envelope(val stepMs: Long, val rms: FloatArray, val durationMs: Long)
+
+    /**
+     * Огибающая громкости (RMS по 50 мс) куска [fromMs, toMs). Декодируем в родной частоте дорожки:
+     * для энергии ресемплинг до 16 кГц не нужен, а Whisper получает свой 16 кГц отдельно (Subtitles).
+     * Null — нет звуковой дорожки.
+     */
+    suspend fun decodeEnvelope(
+        context: Context, uri: Uri, fromMs: Long, toMs: Long, onProgress: (Float) -> Unit,
+    ): Envelope? {
+        val ex = MediaExtractor()
+        try {
+            ex.setDataSource(context, uri, null)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: return null
+            ex.selectTrack(track)
+            val fmt = ex.getTrackFormat(track)
+            val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
+            var sampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            if (fromMs > 0) ex.seekTo(fromMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val endUs = if (toMs >= Long.MAX_VALUE / 2000) Long.MAX_VALUE else toMs * 1000
+            val spanUs = (min(endUs, if (durUs > 0) durUs else Long.MAX_VALUE) - fromMs * 1000).coerceAtLeast(1L)
+
+            val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
+            try {
+                codec.configure(fmt, null, null, 0)
+                codec.start()
+                var arr = FloatArray(1 shl 14)
+                var n = 0
+                var acc = 0.0
+                var accN = 0
+                var baseUs = -1L
+                val info = MediaCodec.BufferInfo()
+                var inputDone = false
+                var outputDone = false
+                while (!outputDone) {
+                    currentCoroutineContext().ensureActive()
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(10_000)
+                        if (inIdx >= 0) {
+                            val ib = codec.getInputBuffer(inIdx)!!
+                            val sz = ex.readSampleData(ib, 0)
+                            val t = ex.sampleTime
+                            if (sz < 0 || t > endUs) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sz, t, 0)
+                                onProgress(((t - fromMs * 1000).toFloat() / spanUs).coerceIn(0f, 1f))
+                                ex.advance()
+                            }
+                        }
+                    }
+                    val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val f = codec.outputFormat
+                            sampleRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        outIdx >= 0 -> {
+                            if (baseUs < 0 && info.size > 0) baseUs = info.presentationTimeUs
+                            val ob = codec.getOutputBuffer(outIdx)!!
+                            ob.position(info.offset)
+                            ob.limit(info.offset + info.size)
+                            val pcm = ob.order(ByteOrder.nativeOrder()).asShortBuffer()
+                            val frames = pcm.remaining() / channels
+                            val hop = (sampleRate * ENV_STEP_MS / 1000).toInt().coerceAtLeast(1)
+                            for (f in 0 until frames) {
+                                var s = 0
+                                for (c in 0 until channels) s += pcm.get()
+                                val v = s.toDouble() / channels / 32768.0
+                                acc += v * v
+                                if (++accN >= hop) {
+                                    if (n == arr.size) arr = arr.copyOf(n * 2)
+                                    arr[n++] = sqrt(acc / accN).toFloat()
+                                    acc = 0.0
+                                    accN = 0
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                        }
+                    }
+                }
+                // Поток начинается с ближайшего синхрокадра до fromMs: лишнее начало отбрасываем.
+                val skip = if (baseUs >= 0) ((fromMs * 1000 - baseUs) / (ENV_STEP_MS * 1000)).toInt().coerceAtLeast(0) else 0
+                val want = if (toMs >= Long.MAX_VALUE / 2000) Int.MAX_VALUE else ((toMs - fromMs) / ENV_STEP_MS).toInt()
+                val from = min(skip, n)
+                val rms = arr.copyOfRange(from, min(n, from + want))
+                val dur = if (durUs > 0 && fromMs == 0L) durUs / 1000 else rms.size * ENV_STEP_MS
+                onProgress(1f)
+                return Envelope(ENV_STEP_MS, rms, dur)
+            } finally {
+                try { codec.stop() } catch (_: Exception) {}
+                codec.release()
+            }
+        } finally {
+            ex.release()
+        }
+    }
+
+    class Scene(val stepMs: Long, val motion: FloatArray, val cuts: List<Long>)
+
+    /**
+     * Движение и смены кадра по миниатюрам 64 px (OPTION_CLOSEST_SYNC — быстро, но кадры только ключевые).
+     * motion[i] — разница кадров на отрезке [fromMs + i*step, +step); смена кадра — резкий скачок.
+     */
+    suspend fun sceneProfile(
+        context: Context, uri: Uri, fromMs: Long, toMs: Long, stepMs: Long, onProgress: (Float) -> Unit,
+    ): Scene {
+        val n = ((toMs - fromMs) / stepMs).toInt().coerceAtLeast(1)
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(context, uri)
+            val diffs = FloatArray(n)
+            var prev: IntArray? = null
+            for (i in 0..n) {
+                currentCoroutineContext().ensureActive()
+                val px = thumbPixels(r, min(fromMs + i * stepMs, toMs - 1).coerceAtLeast(0L))
+                if (i > 0) diffs[i - 1] = diffOf(prev, px)
+                if (px != null) prev = px
+                if (i % 20 == 0) onProgress(i.toFloat() / n)
+            }
+            val mean = diffs.average().toFloat()
+            val thr = max(0.22f, mean * 3f)
+            val cuts = diffs.indices.filter { diffs[it] > thr }.map { fromMs + it * stepMs + stepMs / 2 }
+            onProgress(1f)
+            return Scene(stepMs, diffs, cuts)
+        } finally {
+            r.release()
+        }
+    }
+
+    private fun thumbPixels(r: MediaMetadataRetriever, ms: Long): IntArray? {
+        val bmp = try {
+            if (Build.VERSION.SDK_INT >= 27)
+                r.getScaledFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB_SIDE, THUMB_SIDE)
+            else r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?.let { Bitmap.createScaledBitmap(it, THUMB_SIDE, THUMB_SIDE, true) }
+        } catch (e: Exception) { null } ?: return null
+        val px = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        bmp.recycle()
+        return IntArray(px.size) { i ->
+            val c = px[i]
+            ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10
+        }
+    }
+
+    private fun diffOf(a: IntArray?, b: IntArray?): Float {
+        if (a == null || b == null || a.size != b.size) return 0f
+        var s = 0L
+        for (i in a.indices) s += abs(a[i] - b[i])
+        return s.toFloat() / a.size / 255f
+    }
+
+    /** Ширина / высота с учётом поворота. */
+    private fun videoAspect(context: Context, uri: Uri): Float {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull() ?: 0f
+            val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull() ?: 0f
+            val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (w <= 0f || h <= 0f) 16f / 9f else if (rot == 90 || rot == 270) h / w else w / h
+        } catch (e: Exception) {
+            16f / 9f
+        } finally {
+            r.release()
+        }
+    }
+
+    /** Масштаб Transform, при котором исходник, вписанный в кадр 9:16, закрывает его целиком (16:9 → ≈ 3,16). */
+    fun fillScale(aspect: Float): Float {
+        val frame = 9f / 16f
+        return max(aspect / frame, frame / aspect).coerceAtLeast(1f)
+    }
+
+    private fun grabThumb(context: Context, uri: Uri, ms: Long): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (e: Exception) {
+            null
+        } finally {
+            r.release()
+        }
+    }
+}

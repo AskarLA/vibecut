@@ -1,0 +1,2 @@
+# RIFE 4.25 lite (hzwer, Practical-RIFE), лицензия MIT; ONNX-экспорт t9749/rife-4.25-lite-onnx, sha256 702802d0...3d06577
+rife/rife_v425lite.onnx 22677513 https://huggingface.co/t9749/rife-4.25-lite-onnx/resolve/main/rife_v425lite.onnx

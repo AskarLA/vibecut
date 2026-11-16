@@ -14,6 +14,13 @@ enum class BeatMode(val title: String) {
     OFF("Выкл"),
 }
 
+/** Что оставить от трека после разделения на голос и музыку. */
+enum class StemMode(val title: String) {
+    FULL("Как есть"),
+    NO_VOCALS("Без голоса"),
+    VOCALS("Только голос"),
+}
+
 /**
  * Музыка проекта. Играет с начала проекта; [startMs] — с какого места трека.
  * Биты хранятся во времени трека, а [beatsInProject] переводит их во время проекта.
@@ -28,6 +35,7 @@ data class Music(
     val startMs: Long = 0L,
     val volume: Float = 1f,
     val beatMode: BeatMode = BeatMode.ALL,
+    val stem: StemMode = StemMode.FULL,
 ) {
     /** Совместимость: плоский список времён (сила 0.5, сильная доля — каждый 4-й). */
     constructor(
@@ -73,7 +81,7 @@ data class Music(
 
     // FloatArray сравнивается по ссылке — этого достаточно для Compose.
     override fun equals(other: Any?) = other is Music && uri == other.uri && startMs == other.startMs &&
-        volume == other.volume && beats == other.beats && beatMode == other.beatMode && envelope === other.envelope
+        volume == other.volume && stem == other.stem && beats == other.beats && beatMode == other.beatMode && envelope === other.envelope
     override fun hashCode() = uri.hashCode() * 31 + startMs.hashCode()
 
     companion object {

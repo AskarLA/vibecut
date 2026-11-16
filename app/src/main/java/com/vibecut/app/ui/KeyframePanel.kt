@@ -93,7 +93,7 @@ fun KeyframePanel(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(if (hasKeyHere) VcIcons.Rhombus else VcIcons.RhombusOutline, null, tint = tint, modifier = Modifier.size(18.dp))
+                Icon(if (hasKeyHere) VcIcons.Rhombus else VcIcons.RhombusOutline, if (hasKeyHere) "Убрать ключ" else "Поставить ключ", tint = tint, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(if (hasKeyHere) "Убрать кадр" else "Поставить кадр", color = tint, fontSize = 13.sp)
             }
@@ -102,10 +102,7 @@ fun KeyframePanel(
                     .clickable { onKeysChange(emptyList()); segment = -1 },
                 contentAlignment = Alignment.Center
             ) { Text("Сбросить", color = VC.Fg, fontSize = 13.sp) }
-            Box(
-                Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime).clickable { onDone() },
-                contentAlignment = Alignment.Center
-            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
+            VcButton("Готово", Modifier.weight(1f), onClick = onDone)
         }
 
         when (tab) {

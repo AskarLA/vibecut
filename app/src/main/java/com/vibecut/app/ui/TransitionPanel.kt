@@ -86,13 +86,7 @@ fun TransitionPanel(
         Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Переход", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            Box(
-                Modifier.heightIn(min = 44.dp).width(110.dp).clip(RoundedCornerShape(14.dp)).background(VC.Lime).clickable { onDone() },
-                contentAlignment = Alignment.Center
-            ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
-        }
+        VcPanelHeader("Переход", onDone)
 
         items.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -26,3 +26,14 @@ target_include_directories(vcwhisper PRIVATE whisper.cpp/include whisper.cpp/ggm
 target_link_libraries(vcwhisper whisper log android)
 # Страницы 16 КБ (требование Android 15+).
 target_link_options(vcwhisper PRIVATE -Wl,-z,max-page-size=16384)
+
+# RNNoise (BSD-3, xiph v0.2) с вшитыми весами rnnoise_data.c — шумоподавление голоса.
+set(RNN rnnoise/src)
+add_library(vcaudio SHARED vcaudio_jni.cpp
+    ${RNN}/denoise.c ${RNN}/rnn.c ${RNN}/pitch.c ${RNN}/kiss_fft.c ${RNN}/celt_lpc.c
+    ${RNN}/nnet.c ${RNN}/nnet_default.c ${RNN}/parse_lpcnet_weights.c
+    ${RNN}/rnnoise_tables.c ${RNN}/rnnoise_data.c)
+target_include_directories(vcaudio PRIVATE rnnoise/include ${RNN})
+target_compile_options(vcaudio PRIVATE -O2 -w)
+target_link_libraries(vcaudio log)
+target_link_options(vcaudio PRIVATE -Wl,-z,max-page-size=16384)

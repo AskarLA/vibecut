@@ -83,11 +83,7 @@ fun ShakePanel(
             )
         }
 
-        Box(
-            Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp)
-                .clip(RoundedCornerShape(14.dp)).background(VC.Lime).clickable { onDone() },
-            contentAlignment = Alignment.Center
-        ) { Text("Готово", color = VC.Ink, fontWeight = FontWeight.Bold) }
+        VcButton("Готово", Modifier.fillMaxWidth().padding(top = 8.dp), onClick = onDone)
     }
 }
 

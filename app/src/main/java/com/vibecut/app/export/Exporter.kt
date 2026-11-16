@@ -1,5 +1,13 @@
 package com.vibecut.app.export
 
+import com.vibecut.app.model.StemMode
+import com.vibecut.app.audio.Stems
+import com.vibecut.app.audio.DenoiseAudioProcessor
+import com.vibecut.app.audio.Denoise
+import com.vibecut.app.audio.Voiceover
+import com.vibecut.app.ai.DepthMaps
+import com.vibecut.app.ai.PersonMasks
+import com.vibecut.app.model.FxKind
 import com.vibecut.app.util.Diagnostics
 import android.content.ContentValues
 import android.content.Context
@@ -72,6 +80,8 @@ class Exporter(private val context: Context) {
         beatsMs: List<Long> = emptyList(),
         /** Видео на слоях над основной дорожкой. */
         layers: List<OverlayClip> = emptyList(),
+        /** Озвучка текста — звуковые дорожки поверх. */
+        voiceovers: List<Voiceover> = emptyList(),
         onState: (State) -> Unit,
     ) {
         val out = File(context.cacheDir, "vibecut_export_${System.currentTimeMillis()}.mp4")
@@ -83,14 +93,24 @@ class Exporter(private val context: Context) {
                 val hasTr = c.transitionOut != null || clips.getOrNull(i - 1)?.transitionOut != null
                 // «Плавное замедление» первым: дорисованные кадры дальше проходят все эффекты по своему времени.
                 c.effects.firstOrNull { it.enabled && it.type == FxType.SMOOTH_SLOWMO }?.let { e ->
-                    add(SmoothSlowMoEffect { us -> e.valueAt("blend", clipMs(us)) / 100f })
+                    // «Нейросеть RIFE» включена — промежуточные кадры рисует RIFE, иначе оптический поток на GPU.
+                    add(SmoothSlowMoEffect(useAi = { us -> e.valueAt("ai", clipMs(us)) >= 0.5f }) { us -> e.valueAt("blend", clipMs(us)) / 100f })
                 }
                 // Шейдерные эффекты — на исходном кадре, до вписывания в 9:16 и до движения: так же, как в превью,
                 // где движение добавляет Compose поверх уже обработанного кадра.
-                for (type in FxType.entries) if (type.isShader) {
-                    c.effects.filter { it.enabled && it.type == type }.forEach { e ->
-                        add(FxGlEffect(type) { us -> fxFrameAt(e, c, clipMs(us), starts[i], beatsMs) })
-                    }
+                // Нейросетевые (маска человека, глубина) — тоже на исходном кадре: маски посчитаны по нему же.
+                // Время исходника = начало куска + srcOffsetAt (учитывает кривую скорости).
+                for (type in FxType.entries) for (e in c.effects.filter { it.enabled && it.type == type }) when (type.kind) {
+                    FxKind.SHADER -> add(FxGlEffect(type) { us -> fxFrameAt(e, c, clipMs(us), starts[i], beatsMs) })
+                    FxKind.PERSON -> add(PersonGlEffect(type) { us ->
+                        val ms = clipMs(us)
+                        PersonFrame(PersonMasks.maskAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms))
+                    })
+                    FxKind.DEPTH -> add(DepthGlEffect(type) { us ->
+                        val ms = clipMs(us)
+                        DepthFrame(DepthMaps.depthAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms), ms)
+                    })
+                    FxKind.SLOWMO -> Unit
                 }
                 // Шейдер перехода — после эффектов клипа, на том же исходном кадре, что и в превью.
                 if (hasTr) add(TransitionGlEffect { us -> Transitions.frame(clips, i, clipMs(us)).takeUnless { it.shaderIdle } })
@@ -110,7 +130,11 @@ class Exporter(private val context: Context) {
                 addAll(gradeEffects(grade))
             }
             EditedMediaItem.Builder(c.toMediaItem())
-                .setEffects(Effects(volumeProcessors(clipVolume), videoEffects))
+                // Шумоподавление голоса — первым, до громкости: шум убирается до усиления.
+                .setEffects(Effects(
+                    (if (c.denoise && Denoise.isAvailable()) listOf<AudioProcessor>(DenoiseAudioProcessor()) else emptyList()) + volumeProcessors(clipVolume),
+                    videoEffects
+                ))
                 .apply { c.speed?.let { setSpeed(speedProvider(c)) } }
                 .build()
         }
@@ -132,12 +156,20 @@ class Exporter(private val context: Context) {
         val sequences = videoSeqs.toMutableList()
         // Музыка — отдельная звуковая дорожка, Transformer смешивает её со звуком клипов.
         if (music != null && music.lengthIn(projectMs) > Clip.MIN_MS) {
-            val m = EditedMediaItem.Builder(music.toMediaItem(projectMs))
+            // «Без голоса» / «Только голос» — вместо трека берём дорожку, разделённую нейросетью (готова заранее).
+            val stems = if (music.stem != StemMode.FULL) Stems.cached(context, music.uri) else null
+            val track = when {
+                stems == null -> music
+                music.stem == StemMode.VOCALS -> music.copy(uri = android.net.Uri.fromFile(stems.first))
+                else -> music.copy(uri = android.net.Uri.fromFile(stems.second))
+            }
+            val m = EditedMediaItem.Builder(track.toMediaItem(projectMs))
                 .setRemoveVideo(true)
                 .setEffects(Effects(volumeProcessors(music.volume), emptyList()))
                 .build()
             sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addItem(m).build()
         }
+        sequences += voiceoverSequences(voiceovers, projectMs)
         // Текст — эффект всего ролика: его время идёт по проекту, а не по клипу.
         val composition = Composition.Builder(sequences)
             .setVideoCompositorSettings(compositor)

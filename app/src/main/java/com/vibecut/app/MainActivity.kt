@@ -1,5 +1,6 @@
 package com.vibecut.app
 
+import com.vibecut.app.ui.HighlightsScreen
 import com.vibecut.app.util.keepReadAccess
 import com.vibecut.app.audio.BeatAnalyzer
 import com.vibecut.app.model.ColorGrade
@@ -94,6 +95,11 @@ class MainActivity : ComponentActivity() {
                 var showDiag by remember { mutableStateOf(false) }
                 var pendingTemplate by remember { mutableStateOf<EditTemplate?>(null) }
                 var pendingVideos by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+                // «Лучшие моменты»: выбранное длинное видео.
+                var highlightUri by remember { mutableStateOf<android.net.Uri?>(null) }
+                val pickHighlightVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+                    if (uri != null) { applicationContext.keepReadAccess(uri); highlightUri = uri }
+                }
 
                 /** Шаблон: биты песни → автонарезка с переходами и эффектами шаблона → цветовой лук → новый проект. */
                 fun buildFromTemplate(t: EditTemplate, videos: List<android.net.Uri>, song: android.net.Uri) {
@@ -197,6 +203,15 @@ class MainActivity : ComponentActivity() {
                                         onDuplicateProject = { id -> io { store.duplicate(id) } ; toast("Проект продублирован") },
                                         onDeleteProject = { id -> io { store.delete(id) }; toast("Проект удалён") },
                                     )
+                                    HomeTab.AI -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                                        HighlightsScreen(
+                                            onPickVideo = { pickHighlightVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                                            videoUri = highlightUri,
+                                            onCreated = { created -> refresh++; project = created; openId = created.id },
+                                            store = store,
+                                            onBack = { tab = HomeTab.HOME },
+                                        )
+                                    }
                                     HomeTab.TEMPLATES -> TemplatesScreen(
                                         onUse = { t ->
                                             pendingTemplate = t

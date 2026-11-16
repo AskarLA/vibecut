@@ -26,6 +26,8 @@ data class Clip(
     val effects: List<ClipEffect> = emptyList(),
     /** Переход на стыке со СЛЕДУЮЩИМ клипом; null — простая склейка. */
     val transitionOut: Transition? = null,
+    /** Шумоподавление голоса (RNNoise). */
+    val denoise: Boolean = false,
 ) {
     /** Есть ли у клипа что-то, что двигает кадр. */
     val hasMotion: Boolean get() = keyframes.isNotEmpty() || (shake != null && !shake.isOff)

@@ -1,7 +1,9 @@
 package com.vibecut.app.export
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import androidx.media3.common.GlObjectsProvider
 import androidx.media3.common.GlTextureInfo
 import androidx.media3.common.VideoFrameProcessingException
@@ -9,20 +11,31 @@ import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import com.vibecut.app.ai.Rife
+import com.vibecut.app.util.Diagnostics
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
  * Дорисовка промежуточных кадров при замедлении: между соседними кадрами с разрывом больше 1/targetFps
  * вставляются смешанные кадры. blend(us) 0..1 — 1 = плавное смешивание, 0 = просто повтор кадра.
  * Время кадра здесь уже после смены скорости (составное время).
+ * useAi(us) = true: промежуточные кадры считает нейросеть RIFE (если модель есть), иначе — оптический поток на GPU.
+ * blend оставлен последним параметром, чтобы работал синтаксис SmoothSlowMoEffect { ... }.
  */
 class SmoothSlowMoEffect(
     val targetFps: Float = 30f,
+    val useAi: (presentationTimeUs: Long) -> Boolean = { false },
     val blend: (presentationTimeUs: Long) -> Float,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        SmoothSlowMoProgram(targetFps, blend, useHdr)
+        SmoothSlowMoProgram(context.applicationContext, targetFps, useAi, blend, useHdr)
 }
 
 /**
@@ -32,7 +45,9 @@ class SmoothSlowMoEffect(
  * задание закончено. Всё вызывается из одного GL-потока, блокировки не нужны.
  */
 private class SmoothSlowMoProgram(
+    private val context: Context,
     private val fps: Float,
+    private val useAi: (Long) -> Boolean,
     private val blend: (Long) -> Float,
     private val useHdr: Boolean,
 ) : GlShaderProgram {
@@ -40,6 +55,8 @@ private class SmoothSlowMoProgram(
     private companion object {
         const val POOL = 4
         const val MAX_INSERT = 16
+        const val AI_SHORT_SIDE = 540
+        const val AI_WAIT_SEC = 120L
 
         const val VERTEX = """
 attribute vec4 aFramePosition;
@@ -92,6 +109,27 @@ void main() {
 }
 """
 
+    // Кадр нейросети (низкое разрешение) растягивается на весь кадр; у краёв (внешние 2,5 %), где RIFE
+    // ошибается, подмешивается перекрёстное смешение prev/cur (дёшево и на краю незаметно).
+    private val aiFragment = """
+precision highp float;
+uniform sampler2D uPrev;
+uniform sampler2D uCur;
+uniform sampler2D uAi;
+uniform float uT;
+uniform float uBlend;
+varying vec2 vTexCoord;
+void main() {
+  vec2 uv = vTexCoord;
+  vec4 p = texture2D(uPrev, uv);
+  vec4 base = mix(p, texture2D(uCur, uv), uT);
+  vec2 e = min(uv, 1.0 - uv);
+  float wAi = smoothstep(0.02, 0.03, min(e.x, e.y));
+  vec4 r = mix(base, texture2D(uAi, uv), wAi);
+  gl_FragColor = mix(p, r, uBlend);
+}
+"""
+
     private class Out(val info: GlTextureInfo) { var free = true }
 
     private var inputListener: GlShaderProgram.InputListener = object : GlShaderProgram.InputListener {}
@@ -102,6 +140,23 @@ void main() {
     private var program: GlProgram? = null
     private var flowProgram: GlProgram? = null
     private var estimator: FlowEstimator? = null
+
+    // Нейросеть: уменьшенные копии кадров, фоновый поток и результаты по номерам кадров задания.
+    private var aiProgram: GlProgram? = null
+    private var smallFbo: GlTextureInfo? = null
+    private var smallW = 0
+    private var smallH = 0
+    private var aiTex = 0
+    private var aiTexW = 0
+    private var aiTexH = 0
+    private var prevSmall: Bitmap? = null
+    private var curSmall: Bitmap? = null
+    private var jobAi: Array<Future<Bitmap>?> = emptyArray()
+    private var aiBroken = false
+    private var provider: GlObjectsProvider? = null
+    private val aiExecutor: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { r -> Thread(r, "rife").apply { isDaemon = true } }
+    }
     // Свои копии потоков (оценщик может переиспользовать одну текстуру): вперёд и назад.
     private var ffTex: GlTextureInfo? = null
     private var fbTex: GlTextureInfo? = null
@@ -141,11 +196,14 @@ void main() {
 
     override fun queueInputFrame(glObjectsProvider: GlObjectsProvider, inputTexture: GlTextureInfo, presentationTimeUs: Long) {
         try {
+            provider = glObjectsProvider
             ensureResources(glObjectsProvider, inputTexture.width, inputTexture.height)
             // Копия входа в cur, после чего вход больше не нужен.
             GlUtil.focusFramebufferUsingCurrentContext(cur!!.fboId, width, height)
             drawMix(inputTexture.texId, inputTexture.texId, 1f)
             inputListener.onInputFrameProcessed(inputTexture)
+            // Уменьшенная копия для нейросети — только если для этого кадра она включена.
+            curSmall = if (!aiBroken && useAi(presentationTimeUs) && Rife.isAvailable(context)) readSmall(glObjectsProvider) else null
 
             val gap = presentationTimeUs - prevTimeUs
             var k = 0
@@ -166,7 +224,16 @@ void main() {
             jobBlend[k] = 1f
             // Поток считаем один раз на промежуток и только если плавность нужна.
             flowReady = false
-            if (k > 0 && hasPrev && jobBlend.take(k).any { it > 0.01f }) computeFlows(glObjectsProvider)
+            jobAi = arrayOfNulls(k + 1)
+            val a = prevSmall
+            val b = curSmall
+            if (k > 0 && hasPrev && a != null && b != null) {
+                // Кадры считаются в фоне по порядку; GL-поток ждёт только тот, что нужен прямо сейчас.
+                for (j in 0 until k) if (jobBlend[j] > 0.01f) {
+                    val t = jobT[j]
+                    jobAi[j] = aiExecutor.submit<Bitmap> { Rife.interpolate(context, a, b, t) }
+                }
+            } else if (k > 0 && hasPrev && jobBlend.take(k).any { it > 0.01f }) computeFlows(glObjectsProvider)
             jobPos = 0
             jobActive = true
             prevTimeUs = presentationTimeUs
@@ -182,10 +249,17 @@ void main() {
             while (jobActive && jobPos < jobTimes.size) {
                 val o = outs.firstOrNull { it.free } ?: return
                 o.free = false
-                GlUtil.focusFramebufferUsingCurrentContext(o.info.fboId, width, height)
                 val isFinal = jobPos == jobTimes.size - 1
+                var ai = false
+                if (!isFinal && hasPrev && jobBlend[jobPos] > 0.01f && !flowReady && jobAi[jobPos] != null) {
+                    // Нейросеть: ждём готовый кадр; при ошибке — запасной путь через оптический поток.
+                    ai = awaitAndUpload(jobPos)
+                    if (!ai) computeFlows(provider!!)
+                }
+                GlUtil.focusFramebufferUsingCurrentContext(o.info.fboId, width, height)
                 // Промежуточные: prev -> cur; финальный: просто cur.
                 if (isFinal || !hasPrev) drawMix(cur!!.texId, cur!!.texId, 1f)
+                else if (ai) drawAi(jobT[jobPos], jobBlend[jobPos])
                 else if (flowReady && jobBlend[jobPos] > 0.01f) drawFlow(jobT[jobPos], jobBlend[jobPos])
                 else drawMix(prev!!.texId, prev!!.texId, 1f) // повтор кадра
                 outputListener.onOutputFrameAvailable(o.info, jobTimes[jobPos])
@@ -195,6 +269,7 @@ void main() {
                 // Задание готово: cur становится prev, принимаем следующий кадр.
                 jobActive = false
                 val t = prev; prev = cur; cur = t
+                prevSmall = curSmall
                 hasPrev = true
                 if (endPending) {
                     endPending = false
@@ -223,6 +298,9 @@ void main() {
         endPending = false
         hasPrev = false
         flowReady = false
+        jobAi.forEach { it?.cancel(true) }
+        jobAi = emptyArray()
+        prevSmall = null; curSmall = null
         inputListener.onFlush()
         inputListener.onReadyToAcceptInputFrame()
     }
@@ -241,6 +319,12 @@ void main() {
             ffTex = null; fbTex = null
             estimator?.release()
             estimator = null
+            aiExecutor.shutdownNow()
+            aiProgram?.delete(); aiProgram = null
+            smallFbo?.release(); smallFbo = null
+            if (aiTex != 0) GLES20.glDeleteTextures(1, intArrayOf(aiTex), 0)
+            aiTex = 0
+            prevSmall = null; curSmall = null
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e)
         }
@@ -254,6 +338,8 @@ void main() {
         outs.clear()
         prev?.release(); cur?.release()
         width = w; height = h
+        smallFbo?.release(); smallFbo = null; smallW = 0
+        prevSmall = null
         prev = newTexture(p)
         cur = newTexture(p)
         repeat(POOL) { outs += Out(newTexture(p)) }
@@ -291,6 +377,63 @@ void main() {
         g.setSamplerTexIdUniform("uCur", cur!!.texId, 1)
         g.setSamplerTexIdUniform("uFf", ffTex!!.texId, 2)
         g.setSamplerTexIdUniform("uFb", fbTex!!.texId, 3)
+        g.setFloatUniform("uT", t)
+        g.setFloatUniform("uBlend", b)
+        g.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GlUtil.checkGlError()
+    }
+
+    /** Уменьшенная копия cur (короткая сторона ≤ 540) в Bitmap; строки в порядке GL (снизу вверх), назад грузим так же. */
+    private fun readSmall(p: GlObjectsProvider): Bitmap {
+        if (smallFbo == null || smallW == 0) {
+            val s = minOf(1f, AI_SHORT_SIDE.toFloat() / minOf(width, height))
+            smallW = ((width * s).roundToInt() / 2 * 2).coerceAtLeast(2)
+            smallH = ((height * s).roundToInt() / 2 * 2).coerceAtLeast(2)
+            smallFbo?.release()
+            smallFbo = p.createBuffersForTexture(GlUtil.createTexture(smallW, smallH, false), smallW, smallH)
+        }
+        GlUtil.focusFramebufferUsingCurrentContext(smallFbo!!.fboId, smallW, smallH)
+        drawMix(cur!!.texId, cur!!.texId, 1f)
+        val buf = ByteBuffer.allocateDirect(smallW * smallH * 4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, smallW, smallH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GlUtil.checkGlError()
+        buf.rewind()
+        return Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(buf) }
+    }
+
+    /** Ждёт кадр нейросети и грузит в aiTex. false — ошибка: дальше весь проект идёт через оптический поток. */
+    private fun awaitAndUpload(pos: Int): Boolean {
+        val f = jobAi[pos] ?: return false
+        return try {
+            val bmp = f.get(AI_WAIT_SEC, TimeUnit.SECONDS)
+            if (aiTex == 0 || aiTexW != bmp.width || aiTexH != bmp.height) {
+                if (aiTex != 0) GLES20.glDeleteTextures(1, intArrayOf(aiTex), 0)
+                aiTex = GlUtil.createTexture(bmp.width, bmp.height, false)
+                aiTexW = bmp.width; aiTexH = bmp.height
+            }
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, aiTex)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            GlUtil.checkGlError()
+            bmp.recycle()
+            true
+        } catch (e: Exception) {
+            aiBroken = true
+            jobAi.forEach { it?.cancel(true) }
+            jobAi = arrayOfNulls(jobAi.size)
+            Diagnostics.log("SmoothSlowMo", "RIFE не сработал, дальше оптический поток", e)
+            false
+        }
+    }
+
+    /** Кадр нейросети + смешение у краёв, всё в текущий фреймбуфер. */
+    private fun drawAi(t: Float, b: Float) {
+        val g = aiProgram ?: GlProgram(VERTEX, aiFragment).also { aiProgram = it }
+        g.use()
+        g.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+        g.setSamplerTexIdUniform("uPrev", prev!!.texId, 0)
+        g.setSamplerTexIdUniform("uCur", cur!!.texId, 1)
+        g.setSamplerTexIdUniform("uAi", aiTex, 2)
         g.setFloatUniform("uT", t)
         g.setFloatUniform("uBlend", b)
         g.bindAttributesAndUniforms()

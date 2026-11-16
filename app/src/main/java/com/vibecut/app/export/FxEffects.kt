@@ -188,7 +188,9 @@ private fun modeOf(t: FxType): Int = when (t) {
     FxType.RGB_SPLIT -> 4
     FxType.FLASH -> 5
     FxType.GRAIN -> 6
-    FxType.SMOOTH_SLOWMO -> throw IllegalArgumentException("SMOOTH_SLOWMO не шейдер")
+    // Эти виды рисуют свои программы (PersonEffect, DepthEffect, SmoothSlowMo), не FxEffects.
+    FxType.SMOOTH_SLOWMO, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR ->
+        throw IllegalArgumentException("$t — не шейдер FxEffects")
 }
 
 // ---------- Матрицы для смаза движения (3x3 аффинные, построчно) ----------
@@ -418,7 +420,7 @@ private class FxProgram(
                 // Шум меняется каждый кадр; seed ограничен, чтобы не терять точность float.
                 fx.setFloatUniform("uSeed", ((us / 1000L) % 997L).toFloat() / 997f)
             }
-            FxType.SMOOTH_SLOWMO -> return false
+            FxType.SMOOTH_SLOWMO, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR -> return false
         }
         fx.setSamplerTexIdUniform("uTexSampler", texId, 0)
         return true

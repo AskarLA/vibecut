@@ -1,0 +1,4 @@
+# Разделение голоса и музыки: Spleeter 2stems (Deezer, лицензия MIT) в ONNX fp16 (конвертация k2-fsa/sherpa-onnx).
+# Строка: <папка/файл в assets> <размер в байтах> <URL>
+stems/vocals.fp16.onnx 19681017 https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-fp16/resolve/main/vocals.fp16.onnx
+stems/accompaniment.fp16.onnx 19681024 https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-fp16/resolve/main/accompaniment.fp16.onnx
