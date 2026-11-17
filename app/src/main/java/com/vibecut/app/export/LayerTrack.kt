@@ -27,9 +27,6 @@ import com.vibecut.app.model.Transitions
 // Прозрачность делается альфой настроек входа; в паузах Transformer вставляет ЧЁРНЫЕ непрозрачные
 // кадры, поэтому вне окна слоя альфа = 0.
 
-private const val OUT_W = 1080
-private const val OUT_H = 1920
-
 private val HIDDEN: OverlaySettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
 
 /** Ряды слоёв по возрастанию: i-я дорожка из [layerSequences] — это i-й ряд. */
@@ -46,6 +43,9 @@ fun layerSequences(
     totalMs: Long,
     grade: ColorGrade,
     volume: (OverlayClip) -> List<AudioProcessor>,
+    /** Размер готового кадра (из параметров экспорта). */
+    outW: Int = 1080,
+    outH: Int = 1920,
     preEffects: (OverlayClip) -> List<Effect> = { emptyList() },
 ): List<EditedMediaItemSequence> {
     val out = ArrayList<EditedMediaItemSequence>()
@@ -77,7 +77,7 @@ fun layerSequences(
             // потом положение по ключам (время кадра — от начала проекта), потом цветокор.
             val fx = ArrayList<Effect>()
             fx += preEffects(c)
-            fx += Presentation.createForWidthAndHeight(OUT_W, OUT_H, Presentation.LAYOUT_SCALE_TO_FIT)
+            fx += Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
             if (c.keyframes.isNotEmpty() || !c.transform.isIdentity) {
                 fx += transformEffect { us -> c.transformAt((us / 1000 - c.atMs).coerceAtLeast(0L)) }
             }
@@ -110,9 +110,11 @@ fun composeVideo(
     dissolveWindows: List<Transitions.DissolveWindow>,
     layers: List<OverlayClip>,
     layerSeqs: List<EditedMediaItemSequence>,
+    outW: Int = 1080,
+    outH: Int = 1920,
 ): Pair<List<EditedMediaItemSequence>, VideoCompositorSettings> {
     if (layerSeqs.isEmpty()) {
-        return if (dissolve != null) listOf(main, dissolve) to dissolveCompositorSettings(dissolveWindows)
+        return if (dissolve != null) listOf(main, dissolve) to dissolveCompositorSettings(dissolveWindows, outW, outH)
         else listOf(main) to VideoCompositorSettings.DEFAULT
     }
     val rows = rowsOf(layers)
@@ -125,7 +127,7 @@ fun composeVideo(
     val ws = dissolveWindows.filter { it.durationMs > 0 }.sortedBy { it.startMs }
     val opaque: OverlaySettings = StaticOverlaySettings.Builder().build()
     val settings = object : VideoCompositorSettings {
-        override fun getOutputSize(inputSizes: List<Size>): Size = Size(OUT_W, OUT_H)
+        override fun getOutputSize(inputSizes: List<Size>): Size = Size(outW, outH)
 
         override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
             val ms = presentationTimeUs / 1000

@@ -159,6 +159,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.vibecut.app.audio.BeatAnalyzer
 import com.vibecut.app.export.Exporter
+import com.vibecut.app.export.ExportSettings
 import com.vibecut.app.model.Clip
 import com.vibecut.app.model.Music
 import com.vibecut.app.model.SpeedCurve
@@ -287,6 +288,10 @@ fun EditorScreen(
     var analyzing by remember { mutableStateOf<Float?>(null) }
     var askWatermark by remember { mutableStateOf(false) }
     var exportWatermark by remember { mutableStateOf(true) }
+    // Окно «Параметры экспорта» и выбранные в нём настройки (нужны и экрану прогресса).
+    var showExportSheet by remember { mutableStateOf(false) }
+    // Последние выбранные параметры: их разрешение видно в шапке редактора.
+    var exportSettings by remember { mutableStateOf(ExportSettings.load(context)) }
 
     fun commit(next: List<Clip>) {
         clips?.let { undoStack.add(it) }
@@ -892,14 +897,20 @@ fun EditorScreen(
             // Анализ нейросетью ещё идёт — экспорт подождёт его (иначе эффект не применится).
             while (aiProgress != null) delay(200)
             Fonts.preload(context, texts.map { it.fontId })
-            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers) { exportState = it }
+            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings) { exportState = it }
         }
     }
 
-    /** У PRO экспорт сразу без знака; у бесплатных сначала выбор: PRO, реклама или со знаком. */
+    /** Сначала параметры экспорта; дальше у PRO сразу без знака, у бесплатных — выбор: PRO, реклама или со знаком. */
     fun startExport() {
         if (list.isEmpty()) return
         player.pause()
+        showExportSheet = true
+    }
+
+    fun exportWith(settings: ExportSettings) {
+        showExportSheet = false
+        exportSettings = settings
         if (isPro) runExport(watermark = false) else askWatermark = true
     }
 
@@ -962,7 +973,7 @@ fun EditorScreen(
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(project.name, color = VC.Fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
                     Text(
-                        "1080p · 9:16 · ${list.size} клип." + (music?.let { " · ${it.bpm.toInt()} BPM" } ?: ""),
+                        "${exportSettings.res.label} · 9:16 · ${list.size} клип." + (music?.let { " · ${it.bpm.toInt()} BPM" } ?: ""),
                         color = VC.Mute, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace
                     )
                 }
@@ -1638,6 +1649,18 @@ fun EditorScreen(
             }
         }
 
+        if (showExportSheet) {
+            BackHandler { showExportSheet = false }
+            // Слоумо нейросетью — самая долгая часть экспорта: предупреждаем заранее.
+            val rife = list.any { c -> c.effects.any { it.enabled && it.type == FxType.SMOOTH_SLOWMO && it.valueAt("ai", 0L) >= 0.5f } }
+            ExportSheet(
+                durationMs = list.sumOf { it.lengthMs },
+                aiNote = if (rife) "В проекте слоумо нейросетью — экспорт займёт дольше обычного." else null,
+                onExport = { exportWith(it) },
+                onDismiss = { showExportSheet = false }
+            )
+        }
+
         if (askWatermark) {
             WatermarkDialog(
                 adReady = adReady,
@@ -1665,6 +1688,7 @@ fun EditorScreen(
                 state = st,
                 hasMusic = music != null,
                 hasWatermark = exportWatermark,
+                summary = exportSettings.summary,
                 onCancel = { exporter.cancel(); exportState = null },
                 onClose = { exportState = null }
             )
@@ -2271,7 +2295,7 @@ private fun BlockingCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ExportOverlay(state: Exporter.State, hasMusic: Boolean, hasWatermark: Boolean, onCancel: () -> Unit, onClose: () -> Unit) {
+private fun ExportOverlay(state: Exporter.State, hasMusic: Boolean, hasWatermark: Boolean, summary: String, onCancel: () -> Unit, onClose: () -> Unit) {
     BlockingCard {
         when (state) {
             is Exporter.State.Running -> {
@@ -2279,7 +2303,7 @@ private fun ExportOverlay(state: Exporter.State, hasMusic: Boolean, hasWatermark
                 Text("${state.percent}%", color = VC.Lime, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
                 LinearProgressIndicator(progress = { state.percent / 100f }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(220.dp))
                 Text(
-                    "1080×1920 · H.264" + (if (hasMusic) " · с музыкой" else "") + (if (hasWatermark) " · с водяным знаком" else " · без водяного знака"),
+                    summary + (if (hasMusic) " · с музыкой" else "") + (if (hasWatermark) " · с водяным знаком" else " · без водяного знака"),
                     color = VC.Mute, fontSize = 12.sp, textAlign = TextAlign.Center
                 )
                 OverlayButton("Отменить", VC.Card, VC.Fg, onCancel)

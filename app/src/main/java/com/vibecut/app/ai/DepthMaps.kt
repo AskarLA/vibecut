@@ -7,11 +7,9 @@ import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.os.Build
 import com.vibecut.app.model.Clip
 import com.vibecut.app.util.Diagnostics
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
@@ -19,7 +17,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.channels.FileChannel
-import kotlin.coroutines.coroutineContext
 
 /**
  * Карты глубины кадров исходника: Depth Anything V2 Small (ONNX, int8, Apache-2.0) на процессоре.
@@ -64,11 +61,7 @@ object DepthMaps {
         val e = env ?: OrtEnvironment.getEnvironment().also { env = it }
         val s = session ?: run {
             val bytes = context.applicationContext.assets.open(ASSET).use { it.readBytes() }
-            OrtSession.SessionOptions().use { o ->
-                o.setIntraOpNumThreads(4)
-                o.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                e.createSession(bytes, o)
-            }.also { session = it; Diagnostics.log(TAG, "Сессия глубины создана (CPU, 4 потока)") }
+            Ort.create(e, bytes, TAG).also { session = it }
         }
         return e to s
     }
@@ -171,12 +164,11 @@ object DepthMaps {
                 val head = ByteBuffer.allocate(HEADER).order(ByteOrder.LITTLE_ENDIAN)
                 head.putInt(w).putInt(h).putInt(STEP_MS.toInt()).putInt(count)
                 raf.write(head.array())
-                for (i in 0 until count) {
-                    coroutineContext.ensureActive()
-                    val tUs = (clip.startMs + i * STEP_MS).coerceAtMost(clip.endMs - 1).coerceAtLeast(0L) * 1000L
-                    val frame = frameAt(r, tUs, fw, fh)
+                val times = LongArray(count) { i -> (clip.startMs + i * STEP_MS).coerceAtMost(clip.endMs - 1).coerceAtLeast(0L) }
+                // Кадры одним проходом декодера (VideoFrames) — во много раз быстрее, чем по одному с перемоткой.
+                VideoFrames.read(context, clip.uri, times, fw, fh) { i, frame ->
                     // Кадра нет (конец файла) — повторяем прошлую карту, а для первого пишем средний серый.
-                    if (frame != null) { row = estimate(context, frame, w, h); frame.recycle() }
+                    if (frame != null) row = estimate(context, frame, w, h)
                     else if (i == 0) java.util.Arrays.fill(row, 128.toByte())
                     raf.write(row)
                     onProgress((i + 1f) / count)
@@ -192,16 +184,6 @@ object DepthMaps {
         }
     }
 
-    private fun frameAt(r: MediaMetadataRetriever, tUs: Long, w: Int, h: Int): Bitmap? {
-        val raw = if (Build.VERSION.SDK_INT >= 27) {
-            r.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, w, h)
-        } else {
-            r.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
-        } ?: return null
-        val scaled = if (raw.width != w || raw.height != h) Bitmap.createScaledBitmap(raw, w, h, true) else raw
-        if (scaled !== raw) raw.recycle()
-        return if (scaled.config == Bitmap.Config.ARGB_8888) scaled else scaled.copy(Bitmap.Config.ARGB_8888, false).also { scaled.recycle() }
-    }
 
     private fun entry(context: Context, clip: Clip): Entry? = synchronized(open) {
         val k = key(clip)

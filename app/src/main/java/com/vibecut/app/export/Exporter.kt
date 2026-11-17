@@ -25,6 +25,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Effect
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
@@ -49,10 +50,12 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.VideoEncoderSettings
 import com.vibecut.app.model.Clip
 import java.io.File
 
-/** Склеивает клипы в один MP4 1080×1920 (H.264 + AAC) и сохраняет его в галерею. */
+/** Склеивает клипы в один MP4 9:16 (размер, частота кадров, качество и кодек — из [ExportSettings]) и сохраняет в галерею. */
 @OptIn(UnstableApi::class)
 class Exporter(private val context: Context) {
 
@@ -82,8 +85,11 @@ class Exporter(private val context: Context) {
         layers: List<OverlayClip> = emptyList(),
         /** Озвучка текста — звуковые дорожки поверх. */
         voiceovers: List<Voiceover> = emptyList(),
+        settings: ExportSettings = ExportSettings(),
         onState: (State) -> Unit,
     ) {
+        val outW = settings.width
+        val outH = settings.height
         val out = File(context.cacheDir, "vibecut_export_${System.currentTimeMillis()}.mp4")
 
         val starts = clips.runningFold(0L) { acc, c -> acc + c.lengthMs }
@@ -94,8 +100,11 @@ class Exporter(private val context: Context) {
                 // «Плавное замедление» первым: дорисованные кадры дальше проходят все эффекты по своему времени.
                 c.effects.firstOrNull { it.enabled && it.type == FxType.SMOOTH_SLOWMO }?.let { e ->
                     // «Нейросеть RIFE» включена — промежуточные кадры рисует RIFE, иначе оптический поток на GPU.
-                    add(SmoothSlowMoEffect(useAi = { us -> e.valueAt("ai", clipMs(us)) >= 0.5f }) { us -> e.valueAt("blend", clipMs(us)) / 100f })
+                    add(SmoothSlowMoEffect(settings.fps.toFloat(), useAi = { us -> e.valueAt("ai", clipMs(us)) >= 0.5f }, aiShortSide = settings.aiShortSide) { us -> e.valueAt("blend", clipMs(us)) / 100f })
                 }
+                // Частота кадров ролика: лишние кадры выбрасываем сразу, до эффектов — им меньше работы.
+                // Повысить частоту так нельзя: из 30 к/с при выборе 60 останется 30.
+                add(FpsLimitEffect(settings.fps.toFloat()))
                 // Шейдерные эффекты — на исходном кадре, до вписывания в 9:16 и до движения: так же, как в превью,
                 // где движение добавляет Compose поверх уже обработанного кадра.
                 // Нейросетевые (маска человека, глубина) — тоже на исходном кадре: маски посчитаны по нему же.
@@ -115,7 +124,7 @@ class Exporter(private val context: Context) {
                 // Шейдер перехода — после эффектов клипа, на том же исходном кадре, что и в превью.
                 if (hasTr) add(TransitionGlEffect { us -> Transitions.frame(clips, i, clipMs(us)).takeUnless { it.shaderIdle } })
                 // Вертикальный кадр 9:16; клипы другой формы вписываются с полями.
-                add(Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT))
+                add(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT))
                 // Ключевые кадры и тряска двигают уже готовый кадр 9:16 — как в превью.
                 // Media3 передаёт время от начала всего ролика (проверено MotionExportTest),
                 // поэтому вычитаем начало клипа, чтобы получить время внутри клипа.
@@ -145,14 +154,16 @@ class Exporter(private val context: Context) {
         // Растворения и слои: порядок дорожек и компоновку решает composeVideo (у компоновщика Media3
         // вход 0 рисуется СВЕРХУ, поэтому слои идут первыми, основная — последней; проверено LayerExportTest).
         val windows = Transitions.dissolveWindows(clips, starts, beatsMs)
+        // Слои и растворения тоже прореживаем: компоновщик берёт ритм кадров у верхней дорожки.
+        val dropFx = { listOf<Effect>(FpsLimitEffect(settings.fps.toFloat())) }
         val dissolve = dissolveSequence(windows, projectMs) { w ->
-            listOf(
-                Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT),
+            dropFx() + listOf(
+                Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT),
                 transformEffect { w.motion },
             ) + gradeEffects(grade)
         }
-        val layerSeqs = layerSequences(layers, projectMs, grade, volume = { volumeProcessors(it.volume) })
-        val (videoSeqs, compositor) = composeVideo(mainSeq, dissolve, windows, layers, layerSeqs)
+        val layerSeqs = layerSequences(layers, projectMs, grade, volume = { volumeProcessors(it.volume) }, outW = outW, outH = outH, preEffects = { dropFx() })
+        val (videoSeqs, compositor) = composeVideo(mainSeq, dissolve, windows, layers, layerSeqs, outW, outH)
         val sequences = videoSeqs.toMutableList()
         // Музыка — отдельная звуковая дорожка, Transformer смешивает её со звуком клипов.
         if (music != null && music.lengthIn(projectMs) > Clip.MIN_MS) {
@@ -178,13 +189,20 @@ class Exporter(private val context: Context) {
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             // Текст и водяной знак — поверх всего ролика, после сложения слоёв: слой не закроет знак.
             .apply {
-                val top = listOfNotNull(textOverlayEffect(texts), if (watermark) OverlayEffect(listOf(watermarkOverlay())) else null)
+                val top = listOfNotNull(textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
                 if (top.isNotEmpty()) setEffects(Effects(emptyList(), top))
             }
             .build()
 
         val t = Transformer.Builder(context)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setVideoMimeType(settings.codec.mime)
+            // Битрейт из «Качества»; если кодировщик телефона не тянет размер или частоту — Media3 сам снизит (fallback).
+            .setEncoderFactory(
+                DefaultEncoderFactory.Builder(context)
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(settings.videoBitrate).build())
+                    .setEnableFallback(true)
+                    .build()
+            )
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -263,11 +281,12 @@ class Exporter(private val context: Context) {
         return listOf(p)
     }
 
-    private fun watermarkOverlay(): TextOverlay {
+    private fun watermarkOverlay(frameW: Int): TextOverlay {
         val text = SpannableString("VibeCut").apply {
             val flags = Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
             setSpan(ForegroundColorSpan(Color.WHITE), 0, length, flags)
-            setSpan(AbsoluteSizeSpan(56), 0, length, flags)
+            // 56 px при ширине 1080 — на 720p и 4K знак того же видимого размера.
+            setSpan(AbsoluteSizeSpan(56 * frameW / 1080), 0, length, flags)
             setSpan(StyleSpan(android.graphics.Typeface.BOLD), 0, length, flags)
         }
         // Правый нижний угол кадра, полупрозрачно.

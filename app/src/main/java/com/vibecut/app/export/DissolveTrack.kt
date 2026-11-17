@@ -20,8 +20,6 @@ import kotlin.math.max
 // Со слоями порядок и альфа другие — см. composeVideo в LayerTrack.kt (там вход 0 тоже сверху).
 
 private const val MAIN_INPUT = 0
-private const val OUT_W = 1080
-private const val OUT_H = 1920
 
 /** Вторая дорожка для растворений или null, если их нет. itemEffects — эффекты кадра продолжения (вписывание 9:16, положение, цветокор), их даёт Exporter. */
 @OptIn(UnstableApi::class)
@@ -61,14 +59,18 @@ fun dissolveSequence(
     return b.build()
 }
 
-/** Компоновка: основная дорожка внизу, растворения сверху с прозрачностью по времени; размер кадра 1080×1920. */
+/** Компоновка: основная дорожка внизу, растворения сверху с прозрачностью по времени; размер кадра outW×outH. */
 @OptIn(UnstableApi::class)
-fun dissolveCompositorSettings(windows: List<Transitions.DissolveWindow>): VideoCompositorSettings {
+fun dissolveCompositorSettings(
+    windows: List<Transitions.DissolveWindow>,
+    outW: Int = 1080,
+    outH: Int = 1920,
+): VideoCompositorSettings {
     val ws = windows.filter { it.durationMs > 0 }.sortedBy { it.startMs }
     val opaque: OverlaySettings = StaticOverlaySettings.Builder().build()
     val hidden: OverlaySettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
     return object : VideoCompositorSettings {
-        override fun getOutputSize(inputSizes: List<Size>): Size = Size(OUT_W, OUT_H)
+        override fun getOutputSize(inputSizes: List<Size>): Size = Size(outW, outH)
 
         // presentationTimeUs — время кадра в композиции (проверено логом: оба входа приходят с одним временем).
         // Основная дорожка (вход 0) рисуется ПОВЕРХ второй (проверено тестом: при прозрачной второй

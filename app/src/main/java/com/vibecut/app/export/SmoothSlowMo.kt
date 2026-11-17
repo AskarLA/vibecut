@@ -32,10 +32,12 @@ import kotlin.math.roundToInt
 class SmoothSlowMoEffect(
     val targetFps: Float = 30f,
     val useAi: (presentationTimeUs: Long) -> Boolean = { false },
+    /** Короткая сторона кадра для RIFE: 360 — вдвое быстрее, 540 — чётче (время нейросети ~ числу пикселей). */
+    val aiShortSide: Int = 540,
     val blend: (presentationTimeUs: Long) -> Float,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        SmoothSlowMoProgram(context.applicationContext, targetFps, useAi, blend, useHdr)
+        SmoothSlowMoProgram(context.applicationContext, targetFps, useAi, aiShortSide, blend, useHdr)
 }
 
 /**
@@ -48,6 +50,7 @@ private class SmoothSlowMoProgram(
     private val context: Context,
     private val fps: Float,
     private val useAi: (Long) -> Boolean,
+    private val aiShortSide: Int,
     private val blend: (Long) -> Float,
     private val useHdr: Boolean,
 ) : GlShaderProgram {
@@ -55,7 +58,6 @@ private class SmoothSlowMoProgram(
     private companion object {
         const val POOL = 4
         const val MAX_INSERT = 16
-        const val AI_SHORT_SIDE = 540
         const val AI_WAIT_SEC = 120L
 
         const val VERTEX = """
@@ -387,7 +389,7 @@ void main() {
     /** Уменьшенная копия cur (короткая сторона ≤ 540) в Bitmap; строки в порядке GL (снизу вверх), назад грузим так же. */
     private fun readSmall(p: GlObjectsProvider): Bitmap {
         if (smallFbo == null || smallW == 0) {
-            val s = minOf(1f, AI_SHORT_SIDE.toFloat() / minOf(width, height))
+            val s = minOf(1f, aiShortSide.toFloat() / minOf(width, height))
             smallW = ((width * s).roundToInt() / 2 * 2).coerceAtLeast(2)
             smallH = ((height * s).roundToInt() / 2 * 2).coerceAtLeast(2)
             smallFbo?.release()

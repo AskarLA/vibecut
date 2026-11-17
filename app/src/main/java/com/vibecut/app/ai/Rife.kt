@@ -75,13 +75,8 @@ object Rife {
 
     private fun createSession(context: Context, environment: OrtEnvironment): OrtSession {
         val bytes = context.applicationContext.assets.open(ASSET).use { it.readBytes() }
-        OrtSession.SessionOptions().use { o ->
-            o.setIntraOpNumThreads(4)
-            o.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            val s = environment.createSession(bytes, o)
-            Diagnostics.log(TAG, "Сессия RIFE создана (CPU, 4 потока)")
-            return s
-        }
+        // XNNPACK не принимает Resize из графа RIFE (проверено OrtSpeedTest) — сразу обычный путь, без лишней попытки.
+        return Ort.create(environment, bytes, TAG, Ort.Mode.CPU)
     }
 
     /** Bitmap -> NCHW float 0..1 с паддингом до pw×ph повтором краёв (чтобы на границе не было чёрной рамки). */

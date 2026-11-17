@@ -3,21 +3,18 @@ package com.vibecut.app.ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.os.Build
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.ByteBufferExtractor
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenter
 import com.vibecut.app.model.Clip
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
-import kotlin.coroutines.coroutineContext
 
 /**
  * Маски человека по кадрам исходника (MediaPipe selfie_multiclass_256x256).
@@ -70,7 +67,7 @@ object PersonMasks {
             val w = (vw * sc).toInt().coerceAtLeast(2)
             val h = (vh * sc).toInt().coerceAtLeast(2)
 
-            seg = ImageSegmenter.createFromOptions(
+            val s = ImageSegmenter.createFromOptions(
                 context,
                 ImageSegmenter.ImageSegmenterOptions.builder()
                     .setBaseOptions(BaseOptions.builder().setModelAssetPath(MODEL).build())
@@ -78,6 +75,7 @@ object PersonMasks {
                     .setOutputCategoryMask(false)
                     .build()
             )
+            seg = s
             val count = ((clip.endMs - clip.startMs + STEP_MS - 1) / STEP_MS).toInt().coerceAtLeast(1)
             RandomAccessFile(tmp, "rw").use { raf ->
                 raf.setLength(0)
@@ -85,17 +83,12 @@ object PersonMasks {
                 head.putInt(w).putInt(h).putInt(STEP_MS.toInt()).putInt(count)
                 raf.write(head.array())
                 val row = ByteArray(w * h)
-                for (i in 0 until count) {
-                    coroutineContext.ensureActive()
-                    val tUs = (clip.startMs + i * STEP_MS).coerceAtMost(clip.endMs - 1).coerceAtLeast(0L) * 1000L
-                    val frame = frameAt(r, tUs, w, h)
-                    if (frame == null) {
-                        // Кадра нет (конец файла) — повторяем прошлую маску, а для первого пишем «человека нет».
-                        if (i == 0) java.util.Arrays.fill(row, 0)
-                    } else {
-                        segmentInto(seg, frame, w, h, row)
-                        frame.recycle()
-                    }
+                val times = LongArray(count) { i -> (clip.startMs + i * STEP_MS).coerceAtMost(clip.endMs - 1).coerceAtLeast(0L) }
+                // Кадры одним проходом декодера (VideoFrames) — во много раз быстрее, чем по одному с перемоткой.
+                VideoFrames.read(context, clip.uri, times, w, h) { i, frame ->
+                    // Кадра нет (конец файла) — повторяем прошлую маску, а для первого пишем «человека нет».
+                    if (frame == null) { if (i == 0) java.util.Arrays.fill(row, 0) }
+                    else segmentInto(s, frame, w, h, row)
                     raf.write(row)
                     onProgress((i + 1f) / count)
                 }
@@ -110,17 +103,6 @@ object PersonMasks {
         }
     }
 
-    /** Кадр уже в нужном размере w*h (ARGB_8888). */
-    private fun frameAt(r: MediaMetadataRetriever, tUs: Long, w: Int, h: Int): Bitmap? {
-        val raw = if (Build.VERSION.SDK_INT >= 27) {
-            r.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, w, h)
-        } else {
-            r.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
-        } ?: return null
-        val scaled = if (raw.width != w || raw.height != h) Bitmap.createScaledBitmap(raw, w, h, true) else raw
-        if (scaled !== raw) raw.recycle()
-        return if (scaled.config == Bitmap.Config.ARGB_8888) scaled else scaled.copy(Bitmap.Config.ARGB_8888, false).also { scaled.recycle() }
-    }
 
     /**
      * Мультикласс: маска 0 — фон, остальные — волосы, кожа, одежда и т. д. Человек = 1 − фон.

@@ -3,7 +3,6 @@ package com.vibecut.app.ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.os.Build
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
@@ -14,10 +13,8 @@ import com.vibecut.app.model.Easing
 import com.vibecut.app.model.Keyframe
 import com.vibecut.app.model.Transform
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -100,15 +97,10 @@ object Tracking {
 
                 val count = ((clip.endMs - clip.startMs + STEP_MS - 1) / STEP_MS).toInt().coerceAtLeast(1)
                 val raw = arrayOfNulls<TrackPoint>(count)
-                for (i in 0 until count) {
-                    coroutineContext.ensureActive()
-                    val srcMs = clip.startMs + i * STEP_MS
-                    val tMs = srcMs.coerceAtMost(clip.endMs - 1).coerceAtLeast(0L)
-                    val frame = frameAt(r, tMs * 1000L, w, h)
-                    if (frame != null) {
-                        raw[i] = detect(fd, pl, frame, srcMs)
-                        frame.recycle()
-                    }
+                val times = LongArray(count) { i -> (clip.startMs + i * STEP_MS).coerceAtMost(clip.endMs - 1).coerceAtLeast(0L) }
+                // Кадры одним проходом декодера (VideoFrames) — во много раз быстрее, чем по одному с перемоткой.
+                VideoFrames.read(context, clip.uri, times, w, h) { i, frame ->
+                    if (frame != null) raw[i] = detect(fd, pl, frame, clip.startMs + i * STEP_MS)
                     onProgress((i + 1f) / count * 0.95f)
                 }
                 val result = smooth(fill(raw, clip.startMs))
@@ -126,16 +118,6 @@ object Tracking {
             }
         }
 
-    private fun frameAt(r: MediaMetadataRetriever, tUs: Long, w: Int, h: Int): Bitmap? {
-        val raw = if (Build.VERSION.SDK_INT >= 27) {
-            r.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, w, h)
-        } else {
-            r.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
-        } ?: return null
-        val scaled = if (raw.width != w || raw.height != h) Bitmap.createScaledBitmap(raw, w, h, true) else raw
-        if (scaled !== raw) raw.recycle()
-        return if (scaled.config == Bitmap.Config.ARGB_8888) scaled else scaled.copy(Bitmap.Config.ARGB_8888, false).also { scaled.recycle() }
-    }
 
     /** Лицо (самое крупное), иначе тело по позе; null — никого не нашли. */
     private fun detect(face: FaceDetector, pose: PoseLandmarker, frame: Bitmap, srcMs: Long): TrackPoint? {
