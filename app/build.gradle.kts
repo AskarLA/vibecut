@@ -20,7 +20,7 @@ val keystoreProps = Properties().apply {
 }
 val hasUploadKey = keystoreProps.getProperty("storeFile") != null
 
-// Ключ Pexels (вставки из бесплатных стоков) — строка PEXELS_KEY=... в local.properties, вне git.
+// Ключи стоков для «Вставок» — строки PIXABAY_KEY=... и/или PEXELS_KEY=... в local.properties, вне git.
 // Нет ключа — приложение собирается, а вкладка «Вставки» просит его добавить.
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
@@ -72,6 +72,7 @@ android {
 
     defaultConfig {
         buildConfigField("String", "PEXELS_KEY", "\"${localProps.getProperty("PEXELS_KEY", "").trim()}\"")
+        buildConfigField("String", "PIXABAY_KEY", "\"${localProps.getProperty("PIXABAY_KEY", "").trim()}\"")
         applicationId = "com.vibecut.app"
         minSdk = 26
         targetSdk = 36

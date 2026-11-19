@@ -48,7 +48,7 @@ import java.io.File
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BrollPanel(phrase: String?, onInsert: (File) -> Unit, onDone: () -> Unit) {
+fun BrollPanel(phrase: String?, onInsert: (File, Broll.Video) -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hints = remember(phrase) { phrase?.let { Broll.keywords(it) }.orEmpty() }
@@ -86,8 +86,9 @@ fun BrollPanel(phrase: String?, onInsert: (File) -> Unit, onDone: () -> Unit) {
         VcPanelHeader("Вставки", onDone)
         if (!Broll.hasKey) {
             VcHint(
-                "Нужен бесплатный ключ Pexels: зарегистрируйтесь на pexels.com/api, добавьте строку " +
-                    "PEXELS_KEY=ваш_ключ в файл local.properties проекта и пересоберите приложение."
+                "Нужен бесплатный ключ Pixabay: зарегистрируйтесь на pixabay.com, откройте pixabay.com/api/docs — " +
+                    "ключ будет в разделе «Parameters». Добавьте строку PIXABAY_KEY=ваш_ключ в файл local.properties " +
+                    "проекта и пересоберите приложение."
             )
             return@Column
         }
@@ -120,7 +121,7 @@ fun BrollPanel(phrase: String?, onInsert: (File) -> Unit, onDone: () -> Unit) {
                                 dlJob = scope.launch {
                                     try {
                                         val f = Broll.download(context, v) { dlProgress = it }
-                                        onInsert(f)
+                                        onInsert(f, v)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
@@ -144,14 +145,14 @@ fun BrollPanel(phrase: String?, onInsert: (File) -> Unit, onDone: () -> Unit) {
                                     .background(Color(0x990E0F0C)).padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
-                        Text(v.author.ifBlank { "Pexels" }, color = VC.Mute, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+                        Text(v.author.ifBlank { Broll.sourceName }, color = VC.Mute, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
         if (downloading != null) VcButton("Отменить скачивание", Modifier.fillMaxWidth(), primary = false) { dlJob?.cancel(); downloading = null }
-        // Условие Pexels API: показывать, что видео с Pexels.
-        Text("Видео предоставлены Pexels · бесплатно, можно в коммерческих роликах", color = VC.Mute, fontSize = 11.sp)
+        // Условие API стоков: показывать, откуда видео.
+        Text("Видео предоставлены ${Broll.sourceName} · бесплатно, можно в коммерческих роликах", color = VC.Mute, fontSize = 11.sp)
     }
 }

@@ -934,13 +934,21 @@ fun EditorScreen(
         }
     }
 
-    /** Вставка из стока: слоем под плейхедом, до 3 с (обычная длина вставки в шортсах), без звука. */
-    fun insertBroll(file: java.io.File) {
+    /**
+     * Вставка из стока: слоем под плейхедом, до 3 с (обычная длина вставки в шортсах), без звука.
+     * Горизонтальный ролик растягивается на весь вертикальный кадр (с обрезкой по краям), а не с полями.
+     */
+    fun insertBroll(file: java.io.File, aspect: Float) {
         scope.launch {
             val uri = android.net.Uri.fromFile(file)
             val c = withContext(Dispatchers.IO) { Clip.load(context, uri) }
             if (c == null) { toast = "Не удалось открыть ролик"; return@launch }
-            val l = OverlayClip(uri = uri, sourceMs = c.sourceMs, endMs = minOf(c.sourceMs, 3_000L), atMs = position)
+            // Во сколько раз увеличить вписанный кадр, чтобы он закрыл весь 9:16 без полей.
+            val fill = if (aspect > 9f / 16f) aspect / (9f / 16f) else (9f / 16f) / aspect
+            val l = OverlayClip(
+                uri = uri, sourceMs = c.sourceMs, endMs = minOf(c.sourceMs, 3_000L), atMs = position,
+                transform = com.vibecut.app.model.Transform(scale = fill),
+            )
             val next = Layers.add(overlays, l, position, Track.total(clips.orEmpty()))
             if (next == null) toast = "Здесь уже ${OverlayClip.MAX_ROWS} слоя — сдвиньте плейхед"
             else {
@@ -1547,7 +1555,7 @@ fun EditorScreen(
                         )
                     }
                     animPanel == "broll" -> PanelHost(scroll = true, onClose = { closePanel() }) {
-                        BrollPanel(phrase = brollPhrase, onInsert = { insertBroll(it) }, onDone = { closePanel() })
+                        BrollPanel(phrase = brollPhrase, onInsert = { f, v -> insertBroll(f, v.aspect) }, onDone = { closePanel() })
                     }
                     animPanel == "clean" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         CleanCutPanel(
