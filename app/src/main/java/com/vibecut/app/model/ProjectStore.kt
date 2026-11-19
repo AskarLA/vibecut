@@ -358,6 +358,10 @@ class ProjectStore(context: Context) {
         put("boxRadius", t.boxRadius.toDouble())
         if (t.accentFrom >= 0) { put("accentFrom", t.accentFrom); put("accentTo", t.accentTo); put("accentColor", t.accentColor) }
         if (t.subtitle) put("subtitle", true)
+        if (t.wordTimes.isNotEmpty()) put("wordTimes", org.json.JSONArray(t.wordTimes))
+        if (t.unsure.isNotEmpty()) put("unsure", org.json.JSONArray(t.unsure))
+        if (t.karaoke != KaraokeMode.NONE) put("karaoke", t.karaoke.name)
+        if (t.emoji.isNotEmpty()) put("emoji", t.emoji)
         t.gradient?.let { g ->
             put("gradient", JSONObject().apply {
                 put("from", g.from); put("to", g.to); put("angle", g.angleDeg.toDouble())
@@ -543,6 +547,10 @@ class ProjectStore(context: Context) {
             accentTo = o.optInt("accentTo", -1),
             accentColor = o.optInt("accentColor", d.accentColor),
             subtitle = o.optBoolean("subtitle", false),
+            wordTimes = o.optJSONArray("wordTimes")?.let { a -> List(a.length()) { a.getLong(it) } } ?: emptyList(),
+            unsure = o.optJSONArray("unsure")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(),
+            karaoke = KaraokeMode.entries.firstOrNull { it.name == o.optString("karaoke") } ?: KaraokeMode.NONE,
+            emoji = o.optString("emoji", ""),
             gradient = o.optJSONObject("gradient")?.let { g ->
                 TextGradient(g.optInt("from", d.colorArgb), g.optInt("to", d.colorArgb), g.optDouble("angle", 90.0).toFloat())
             },

@@ -51,9 +51,9 @@ class WhisperSpeedTest {
         try {
             fun run(name: String, samples: FloatArray, audioCtx: Int) {
                 val t0 = System.currentTimeMillis()
-                val res = WhisperNative.transcribe(ptr, samples, "ru", threads, audioCtx, null)!!
+                val res = WhisperNative.transcribe(ptr, samples, "ru", false, threads, audioCtx, null)!!
                 val ms = System.currentTimeMillis() - t0
-                val text = res.toList().chunked(4).filter { it.size == 4 }.joinToString(" ") { it[3].trim() }
+                val text = res.toList().chunked(5).filter { it.size == 5 }.joinToString(" ") { it[4].trim() }
                 report("$name: $ms мс — $text")
             }
             run("30 с, полное окно", pcm, 0)

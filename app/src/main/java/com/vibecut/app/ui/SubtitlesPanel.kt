@@ -54,6 +54,10 @@ fun SubtitlesPanel(
     /** Сколько субтитров уже есть в проекте: тогда наверху кнопка «Править». */
     existing: Int = 0,
     onEdit: () -> Unit = {},
+    lang: Subtitles.Lang = Subtitles.Lang.RU,
+    onLang: (Subtitles.Lang) -> Unit = {},
+    toEnglish: Boolean = false,
+    onToEnglish: (Boolean) -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -64,6 +68,9 @@ fun SubtitlesPanel(
         when (state) {
             SubtitlesUiState.Ready -> {
                 SbHint("Речь распознаётся на телефоне, без интернета. На длинном видео это займёт время")
+                VcSectionTitle("Язык речи")
+                SbLangPicker(lang, onLang)
+                TxtSwitch("Сразу перевести на английский", toEnglish, onToEnglish)
                 SbModelPicker(model, onModelChange)
                 SbButton("Распознать речь", onRecognize)
             }
@@ -86,6 +93,17 @@ private fun SbHint(text: String) {
 private fun sbModelHint(m: WhisperModel) = when (m) {
     WhisperModel.FAST -> "для чистой речи, ~60 МБ"
     WhisperModel.ACCURATE -> "лучше с музыкой и шумом, ~190 МБ, дольше"
+}
+
+/** Язык речи: «Авто» — Whisper определит сам (надёжнее указать, если язык известен). */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun SbLangPicker(lang: Subtitles.Lang, onLang: (Subtitles.Lang) -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Subtitles.Lang.entries.forEach { l -> VcChip(l.title, l == lang) { onLang(l) } }
+    }
 }
 
 /** Выбор модели: две карточки, выбранная подсвечена лаймом. */

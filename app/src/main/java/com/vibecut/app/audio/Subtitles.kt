@@ -25,10 +25,13 @@ object WhisperNative {
     external fun init(modelPath: String): Long
 
     /**
-     * Плоский массив по 4 строки на слово: startMs, endMs, noSpeechProb, text.
+     * Плоский массив по 5 строк на слово: startMs, endMs, noSpeechProb, уверенность 0..1, text.
+     * language — код языка («ru», «en»…) или «auto»; translate — перевести речь на английский.
      * null — ошибка распознавания.
      */
-    external fun transcribe(ptr: Long, pcm: FloatArray, language: String, threads: Int, audioCtx: Int, cb: Progress?): Array<String>?
+    external fun transcribe(
+        ptr: Long, pcm: FloatArray, language: String, translate: Boolean, threads: Int, audioCtx: Int, cb: Progress?,
+    ): Array<String>?
 
     /** Загруженный вариант вычислений под процессор (например libggml-cpu-android_armv8.2_2.so). */
     external fun backend(): String
@@ -72,9 +75,19 @@ object Subtitles {
     private const val MAX_GAP_MS = 600L
     private const val MIN_LINE_MS = 500L
 
-    data class SubLine(val startMs: Long, val endMs: Long, val text: String)
+    /** Слово со временем проекта и уверенностью распознавания 0..1. */
+    data class SubWord(val startMs: Long, val endMs: Long, val text: String, val p: Float = 1f)
 
-    private class Word(val startMs: Long, val endMs: Long, val text: String)
+    /** Строка субтитров; words — её слова по порядку (тексты через пробел дают text). Пусто — слова неизвестны. */
+    data class SubLine(val startMs: Long, val endMs: Long, val text: String, val words: List<SubWord> = emptyList())
+
+    private class Word(val startMs: Long, val endMs: Long, val text: String, val p: Float = 1f)
+
+    /** Язык речи: Whisper знает ~100 языков; «Авто» — определяет сам. */
+    enum class Lang(val code: String, val title: String) {
+        AUTO("auto", "Авто"), RU("ru", "Русский"), EN("en", "English"), UK("uk", "Українська"),
+        KK("kk", "Қазақша"), UZ("uz", "Oʻzbek"), DE("de", "Deutsch"), ES("es", "Español"), TR("tr", "Türkçe"),
+    }
 
     private fun localFile(context: Context, model: WhisperModel) = File(File(context.filesDir, "whisper"), model.file)
 
@@ -125,6 +138,9 @@ object Subtitles {
         clips: List<Clip>,
         onProgress: (Float) -> Unit,
         model: WhisperModel = WhisperModel.FAST,
+        language: Lang = Lang.RU,
+        /** Перевести речь на английский (Whisper умеет только в английский). */
+        translate: Boolean = false,
     ): List<SubLine> = withContext(Dispatchers.IO) {
         if (!isModelReady(context, model)) error("Языковая модель не найдена в приложении")
         val file = prepareModel(context, model) { onProgress(0.05f * it) }
@@ -143,7 +159,7 @@ object Subtitles {
                 val span = 0.95f / clips.size
                 val pcm = decodeClip(context, clip) { p -> onProgress(base + span * 0.15f * p) }
                     ?: return@forEachIndexed
-                transcribeClip(ptr, pcm, threads, clip, starts[i], words) { p ->
+                transcribeClip(ptr, pcm, threads, clip, starts[i], words, language.code, translate) { p ->
                     onProgress(base + span * (0.15f + 0.85f * p))
                 }
             }
@@ -157,7 +173,7 @@ object Subtitles {
     /** Окна по 30 с с перекрытием 1 с; слово берём из окна, которому принадлежит его начало (границы — середина перекрытия). */
     private suspend fun transcribeClip(
         ptr: Long, pcm: FloatArray, threads: Int, clip: Clip, clipStartMs: Long,
-        out: MutableList<Word>, onProgress: (Float) -> Unit,
+        out: MutableList<Word>, lang: String, translate: Boolean, onProgress: (Float) -> Unit,
     ) {
         val totalMs = pcm.size * 1000L / RATE
         val step = CHUNK_MS - OVERLAP_MS
@@ -171,15 +187,16 @@ object Subtitles {
             if (to - from >= RATE) {
                 val ownFrom = if (chunkStart == 0L) 0L else chunkStart + OVERLAP_MS / 2
                 val ownTo = if (last) Long.MAX_VALUE else chunkStart + step + OVERLAP_MS / 2
-                val res = WhisperNative.transcribe(ptr, pcm.copyOfRange(from, to), "ru", threads, WhisperNative.audioCtxFor(to - from), null)
+                val res = WhisperNative.transcribe(ptr, pcm.copyOfRange(from, to), lang, translate, threads, WhisperNative.audioCtxFor(to - from), null)
                     ?: throw IllegalStateException("Ошибка распознавания речи")
                 var k = 0
-                while (k + 3 < res.size) {
+                while (k + 4 < res.size) {
                     val s = res[k].toLong() + chunkStart
                     val e = res[k + 1].toLong() + chunkStart
                     val ns = res[k + 2].toFloatOrNull() ?: 0f
-                    val text = res[k + 3].trim()
-                    k += 4
+                    val conf = res[k + 3].toFloatOrNull() ?: 1f
+                    val text = res[k + 4].trim()
+                    k += 5
                     if (text.isEmpty() || ns > NO_SPEECH_MAX) continue
                     if (s < ownFrom || s >= ownTo) continue
                     // Слова за пределами обрезанного куска отбрасываем.
@@ -188,7 +205,7 @@ object Subtitles {
                         Word(
                             clipStartMs + clip.outOffsetAt(s),
                             clipStartMs + clip.outOffsetAt(e.coerceIn(s, clip.sourceLengthMs)),
-                            text
+                            text, conf,
                         )
                     )
                 }
@@ -223,10 +240,10 @@ object Subtitles {
             }
             if (t.none { it.isLetterOrDigit() }) {
                 // Пунктуация приклеивается к предыдущему слову.
-                res.lastOrNull()?.let { p -> res[res.size - 1] = Word(p.startMs, p.endMs, p.text + t) }
+                res.lastOrNull()?.let { p -> res[res.size - 1] = Word(p.startMs, p.endMs, p.text + t, p.p) }
                 continue
             }
-            res.add(Word(w.startMs, w.endMs, t))
+            res.add(Word(w.startMs, w.endMs, t, w.p))
         }
         // Одно слово ≥ 3 раз подряд — зацикливание Whisper на тишине; короткий повтор («да да») оставляем.
         val out = ArrayList<Word>()
@@ -375,7 +392,7 @@ object Subtitles {
             if (cur.isEmpty()) return
             val s = cur.first().startMs
             val e = maxOf(cur.last().endMs, s + MIN_LINE_MS)
-            lines.add(SubLine(s, e, cur.joinToString(" ") { it.text }))
+            lines.add(SubLine(s, e, cur.joinToString(" ") { it.text }, cur.map { SubWord(it.startMs, it.endMs, it.text, it.p) }))
             cur = ArrayList()
         }
         for (w in sorted) {
@@ -393,9 +410,17 @@ object Subtitles {
         }
     }
 
-    /** Субтитры → текстовые слои в стиле шортсов (тот же вид, что у «Лучших моментов»). */
+    /** Субтитры → текстовые слои в стиле шортсов (тот же вид, что у «Лучших моментов»), со временем каждого слова. */
     fun toTextLayers(lines: List<SubLine>, nextId: () -> Long): List<TextLayer> =
-        lines.filter { it.text.isNotBlank() }.map {
-            com.vibecut.app.model.TextLayers.subtitle(nextId(), it.text.trim(), it.startMs, it.endMs)
+        lines.filter { it.text.isNotBlank() }.map { l ->
+            val base = com.vibecut.app.model.TextLayers.subtitle(nextId(), l.text.trim(), l.startMs, l.endMs)
+            if (l.words.isEmpty() || l.words.joinToString(" ") { it.text }.trim() != l.text.trim()) base
+            else base.copy(
+                wordTimes = l.words.map { it.startMs },
+                unsure = l.words.indices.filter { l.words[it].p < UNSURE_P },
+            )
         }
+
+    /** Ниже этой уверенности слово показываем в редакторе как сомнительное (проверьте его). */
+    const val UNSURE_P = 0.45f
 }

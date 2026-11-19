@@ -116,13 +116,15 @@ Java_com_vibecut_app_audio_WhisperNative_free(JNIEnv *, jobject, jlong ptr) {
 }
 
 /**
- * Возвращает плоский массив строк по 4 на слово: [startMs, endMs, noSpeechProb, text, ...].
+ * Возвращает плоский массив строк по 5 на слово: [startMs, endMs, noSpeechProb, уверенность 0..1, text, ...].
+ * Уверенность — наименьшая вероятность токена слова: по ней в редакторе подсвечиваются слова «под вопросом».
+ * language "auto" — Whisper сам определяет язык; translate — перевод речи на английский.
  * onProgress: объект с методом invoke(int) (kotlin (Int)->Unit через интерфейс WhisperNative.Progress).
  * При ошибке возвращает null.
  */
 JNIEXPORT jobjectArray JNICALL
 Java_com_vibecut_app_audio_WhisperNative_transcribe(JNIEnv *env, jobject, jlong ptr, jfloatArray pcm,
-                                                    jstring lang, jint threads, jint audioCtx, jobject cb) {
+                                                    jstring lang, jboolean translate, jint threads, jint audioCtx, jobject cb) {
     auto *ctx = (whisper_context *) (intptr_t) ptr;
     jclass strCls = env->FindClass("java/lang/String");
     if (!ctx) return nullptr;
@@ -138,7 +140,7 @@ Java_com_vibecut_app_audio_WhisperNative_transcribe(JNIEnv *env, jobject, jlong 
     wp.print_realtime = false;
     wp.print_timestamps = false;
     wp.print_special = false;
-    wp.translate = false;
+    wp.translate = translate == JNI_TRUE;
     wp.language = language.c_str();
     wp.n_threads = threads;
     wp.token_timestamps = true;
@@ -166,18 +168,29 @@ Java_com_vibecut_app_audio_WhisperNative_transcribe(JNIEnv *env, jobject, jlong 
     }
 
     int segs = whisper_full_n_segments(ctx);
-    jobjectArray out = env->NewObjectArray(segs * 4, strCls, nullptr);
+    jobjectArray out = env->NewObjectArray(segs * 5, strCls, nullptr);
+    const whisper_token eot = whisper_token_eot(ctx);
     for (int i = 0; i < segs; i++) {
         // Время в whisper — сотые доли секунды.
         std::string a = std::to_string((long long) whisper_full_get_segment_t0(ctx, i) * 10);
         std::string b = std::to_string((long long) whisper_full_get_segment_t1(ctx, i) * 10);
         std::string ns = std::to_string(whisper_full_get_segment_no_speech_prob(ctx, i));
+        // Служебные токены (метки времени, конец текста) идут после eot — их вероятность не про слово.
+        float pmin = 1.0f;
+        int nt = whisper_full_n_tokens(ctx, i);
+        for (int j = 0; j < nt; j++) {
+            if (whisper_full_get_token_id(ctx, i, j) >= eot) continue;
+            float p = whisper_full_get_token_p(ctx, i, j);
+            if (p < pmin) pmin = p;
+        }
+        std::string pp = std::to_string(pmin);
         const char *t = whisper_full_get_segment_text(ctx, i);
         jstring text = env->NewStringUTF(clean_utf8(t).c_str());
-        env->SetObjectArrayElement(out, i * 4, env->NewStringUTF(a.c_str()));
-        env->SetObjectArrayElement(out, i * 4 + 1, env->NewStringUTF(b.c_str()));
-        env->SetObjectArrayElement(out, i * 4 + 2, env->NewStringUTF(ns.c_str()));
-        env->SetObjectArrayElement(out, i * 4 + 3, text);
+        env->SetObjectArrayElement(out, i * 5, env->NewStringUTF(a.c_str()));
+        env->SetObjectArrayElement(out, i * 5 + 1, env->NewStringUTF(b.c_str()));
+        env->SetObjectArrayElement(out, i * 5 + 2, env->NewStringUTF(ns.c_str()));
+        env->SetObjectArrayElement(out, i * 5 + 3, env->NewStringUTF(pp.c_str()));
+        env->SetObjectArrayElement(out, i * 5 + 4, text);
         env->DeleteLocalRef(text);
     }
     return out;

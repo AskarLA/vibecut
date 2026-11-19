@@ -14,6 +14,7 @@ import androidx.media3.common.Effect
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
+import com.vibecut.app.model.KaraokeMode
 import com.vibecut.app.model.Keyframes
 import com.vibecut.app.model.TextAlignment
 import com.vibecut.app.model.TextAnim
@@ -39,7 +40,23 @@ private const val BIG = 100000f
  */
 private class TextBlock(val layout: StaticLayout, val fill: StaticLayout, val paint: TextPaint, val w: Float, val h: Float, val len: Int)
 
-private fun displayText(l: TextLayer) = if (l.uppercase) l.text.uppercase() else l.text
+private fun displayText(l: TextLayer): String {
+    val t = if (l.uppercase) l.text.uppercase() else l.text
+    // Эмодзи — после текста: номера символов выделенного слова от этого не сдвигаются.
+    return if (l.emoji.isEmpty()) t else "$t ${l.emoji}"
+}
+
+/**
+ * Караоке: на момент timeMs выделенным словом становится звучащее. Для BOX слово ещё и тёмное —
+ * плашку цвета выделения под ним рисует drawLayer. Остальные режимы — слой как есть.
+ */
+private fun withKaraoke(l: TextLayer, timeMs: Long?): TextLayer {
+    if (l.karaoke == KaraokeMode.NONE || timeMs == null) return l
+    val ranges = TextLayers.wordRanges(l.text)
+    val i = TextLayers.activeWord(l, timeMs)
+    val r = ranges.getOrNull(i) ?: return l
+    return l.copy(accentFrom = r.first, accentTo = r.last + 1, accentColor = if (l.karaoke == KaraokeMode.BOX) 0xFF0B0C08.toInt() else l.accentColor)
+}
 
 private fun buildBlock(l: TextLayer, frameW: Int, frameH: Int): TextBlock {
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -129,7 +146,7 @@ private fun applyAnim(a: TextAnim, p: Float, s: AnimState) {
 internal fun textLayerIsStaticAt(l: TextLayer, timeMs: Long): Boolean {
     val local = timeMs - l.startMs
     val dur = l.endMs - l.startMs
-    return l.keyframes.isEmpty() &&
+    return l.keyframes.isEmpty() && l.karaoke == KaraokeMode.NONE &&
         (l.animIn == TextAnim.NONE || local >= l.animInMs) &&
         (l.animOut == TextAnim.NONE || dur - local >= l.animOutMs)
 }
@@ -165,7 +182,8 @@ fun drawTextLayers(canvas: Canvas, width: Int, height: Int, layers: List<TextLay
     }
 }
 
-private fun drawLayer(canvas: Canvas, width: Int, height: Int, l: TextLayer, timeMs: Long?) {
+private fun drawLayer(canvas: Canvas, width: Int, height: Int, layer: TextLayer, timeMs: Long?) {
+    val l = withKaraoke(layer, timeMs)
     val st = AnimState()
     if (timeMs != null) {
         val local = (timeMs - l.startMs).coerceAtLeast(0L)
@@ -203,6 +221,26 @@ private fun drawLayer(canvas: Canvas, width: Int, height: Int, l: TextLayer, tim
             this.alpha = (android.graphics.Color.alpha(l.boxColor) * l.boxOpacity).roundToInt().coerceIn(0, 255)
         }
         canvas.drawRoundRect(-pad, -pad, b.w + pad, b.h + pad, r, r, boxPaint)
+    }
+
+    // Караоке «плашка»: скруглённый прямоугольник цвета выделения под звучащим словом (для каждой его строки).
+    if (layer.karaoke == KaraokeMode.BOX && l.accentFrom >= 0 && l.accentTo > l.accentFrom) {
+        val lay = b.layout
+        val from = l.accentFrom.coerceIn(0, b.len)
+        val to = l.accentTo.coerceIn(from, b.len)
+        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = layer.accentColor }
+        val padX = size * 0.12f
+        val r = size * 0.18f
+        var line = lay.getLineForOffset(from)
+        val last = lay.getLineForOffset((to - 1).coerceAtLeast(from))
+        while (line <= last) {
+            val s = maxOf(from, lay.getLineStart(line))
+            val e = minOf(to, lay.getLineEnd(line))
+            val x1 = lay.getPrimaryHorizontal(s)
+            val x2 = if (e >= lay.getLineEnd(line)) lay.getLineRight(line) else lay.getPrimaryHorizontal(e)
+            canvas.drawRoundRect(minOf(x1, x2) - padX, lay.getLineTop(line).toFloat(), maxOf(x1, x2) + padX, lay.getLineBottom(line).toFloat(), r, r, boxPaint)
+            line++
+        }
     }
 
     // Свечение: размытая копия за текстом, два прохода для яркости.

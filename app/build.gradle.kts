@@ -148,6 +148,8 @@ dependencies {
     // ИИ на телефоне: MediaPipe — вырезание человека, лицо и тело; ONNX Runtime — RIFE, глубина, разделение трека.
     implementation("com.google.mediapipe:tasks-vision:0.10.21")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // Перевод субтитров на телефоне: модель языка (~30 МБ) скачивается один раз, дальше без интернета.
+    implementation("com.google.mlkit:translate:17.0.3")
 
     // Подписка PRO и реклама за награду
     implementation(libs.billing.ktx)

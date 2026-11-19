@@ -158,6 +158,7 @@ import android.view.TextureView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.vibecut.app.audio.BeatAnalyzer
+import com.vibecut.app.ai.CleanCut
 import com.vibecut.app.export.Exporter
 import com.vibecut.app.export.ExportSettings
 import com.vibecut.app.model.Clip
@@ -519,6 +520,11 @@ fun EditorScreen(
     var subsState by remember { mutableStateOf<SubtitlesUiState>(SubtitlesUiState.Ready) }
     // Модель Whisper: «Быстрая» или «Точная» — обе встроены в приложение.
     var subsModel by remember { mutableStateOf(WhisperModel.FAST) }
+    var subsLang by remember { mutableStateOf(Subtitles.Lang.RU) }
+    // «Чистый монтаж»: итог последнего прогона и всё, что было до него (одна кнопка «Вернуть как было»).
+    var cleanResult by remember { mutableStateOf<String?>(null) }
+    var cleanBackup by remember { mutableStateOf<CleanBackup?>(null) }
+    var subsToEnglish by remember { mutableStateOf(false) }
     var subsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -799,7 +805,7 @@ fun EditorScreen(
             try {
                 subsState = SubtitlesUiState.Working(0f)
                 val lines = withContext(Dispatchers.Default) {
-                    Subtitles.recognize(context, clipsNow, { p -> scope.launch(Dispatchers.Main) { subsState = SubtitlesUiState.Working(p) } }, subsModel)
+                    Subtitles.recognize(context, clipsNow, { p -> scope.launch(Dispatchers.Main) { subsState = SubtitlesUiState.Working(p) } }, subsModel, subsLang, subsToEnglish)
                 }
                 subsState = SubtitlesUiState.Result(lines)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -874,6 +880,63 @@ fun EditorScreen(
                 aiProgress = null
             }
         }
+    }
+
+    /**
+     * «Чистый монтаж»: вырезает паузы и заминки, сдвигает тексты, слои, маркеры и озвучку вслед за видео.
+     * Музыка не двигается — она своя дорожка. До прогона всё запоминается для «Вернуть как было».
+     */
+    fun runCleanCut(pauses: Boolean, fillers: Boolean) {
+        if (list.isEmpty() || aiJob?.isActive == true) return
+        player.pause()
+        val before = CleanBackup(list, texts, overlays, markers, voiceovers)
+        aiJob = scope.launch {
+            try {
+                aiProgress = "Ищу паузы и заминки" to 0f
+                val r = withContext(Dispatchers.Default) {
+                    CleanCut.run(context, before.clips, pauses, fillers, subsLang) { p ->
+                        scope.launch(Dispatchers.Main) { aiProgress = "Ищу паузы и заминки" to p }
+                    }
+                }
+                if (r.removed.isEmpty()) {
+                    cleanResult = "Вырезать нечего: пауз и заминок не нашлось" + if (r.skipped > 0) " (клипов пропущено: ${r.skipped})" else ""
+                    return@launch
+                }
+                val rm = r.removed
+                fun shift(t: Long) = CleanCut.mapTime(t, rm) ?: CleanCut.mapRange(t, t + 1, rm)?.first ?: CleanCut.mapTime(rm.first { t in it }.last + 1, rm) ?: t
+                commit(r.clips)
+                texts = before.texts.mapNotNull { l ->
+                    CleanCut.mapRange(l.startMs, l.endMs, rm)?.let { nr ->
+                        l.copy(startMs = nr.first, endMs = nr.last + 1, wordTimes = l.wordTimes.map { shift(it) })
+                    }
+                }
+                overlays = before.overlays.map { it.copy(atMs = shift(it.atMs)) }
+                markers = before.markers.mapNotNull { m -> CleanCut.mapTime(m.ms, rm)?.let { m.copy(ms = it) } }
+                voiceovers = before.voiceovers.map { it.copy(atMs = shift(it.atMs)) }
+                cleanBackup = before
+                val parts = listOfNotNull(
+                    if (r.pauses > 0) "пауз: ${r.pauses}" else null,
+                    if (r.fillers > 0) "заминок: ${r.fillers}" else null,
+                )
+                cleanResult = "Вырезано ${parts.joinToString(", ")} · ролик короче на ${"%.1f".format(r.removedMs / 1000f)} с" +
+                    if (r.skipped > 0) " · клипов пропущено: ${r.skipped}" else ""
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diagnostics.log("ИИ", "Чистый монтаж: ${e.message}", e)
+                cleanResult = "Не получилось: ${e.message}"
+            } finally {
+                aiProgress = null
+            }
+        }
+    }
+
+    fun revertCleanCut() {
+        val b = cleanBackup ?: return
+        commit(b.clips)
+        texts = b.texts; overlays = b.overlays; markers = b.markers; voiceovers = b.voiceovers
+        cleanBackup = null
+        cleanResult = "Вернул как было"
     }
 
     /** Режим музыки: как есть / без голоса / только голос. Разделение нейросетью — один раз на трек. */
@@ -1268,6 +1331,9 @@ fun EditorScreen(
                             // Монтаж
                             0 -> {
                                 Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
+                                Tool(Icons.Rounded.AutoFixHigh, "Чистый монтаж") {
+                                    if (list.isNotEmpty()) { player.pause(); selected = -1; selectedText = null; animPanel = "clean" }
+                                }
                                 Tool(Icons.Rounded.Crop, "Правка") {
                                     if (list.isNotEmpty()) selected = Track.indexAt(list, position)
                                 }
@@ -1438,6 +1504,10 @@ fun EditorScreen(
                             onDone = { closePanel() },
                             existing = texts.count { it.subtitle },
                             onEdit = { openSubtitleEditor(null) },
+                            lang = subsLang,
+                            onLang = { subsLang = it },
+                            toEnglish = subsToEnglish,
+                            onToEnglish = { subsToEnglish = it },
                         )
                     }
                     animPanel == "subsEdit" -> PanelHost(scroll = true, onClose = { closePanel() }) {
@@ -1447,6 +1517,18 @@ fun EditorScreen(
                             focusId = subsEditFocus,
                             onChange = { texts = it },
                             onSeek = { ms -> player.pause(); seekGlobal(ms) },
+                            onDone = { closePanel() },
+                        )
+                    }
+                    animPanel == "clean" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        CleanCutPanel(
+                            busy = aiProgress != null,
+                            result = cleanResult,
+                            canRevert = cleanBackup != null,
+                            lang = subsLang,
+                            onLang = { subsLang = it },
+                            onRun = { p, f -> runCleanCut(p, f) },
+                            onRevert = { revertCleanCut() },
                             onDone = { closePanel() },
                         )
                     }
@@ -2462,3 +2544,12 @@ private fun BoxScope.BoxPart(content: @Composable BoxScope.() -> Unit) = content
 /** Маленький отдельный кусок экрана: чтение позиции внутри перестраивает только его. */
 @Composable
 private fun Part(content: @Composable () -> Unit) = content()
+
+/** Всё, что меняет «Чистый монтаж», — для кнопки «Вернуть как было». */
+private class CleanBackup(
+    val clips: List<Clip>,
+    val texts: List<com.vibecut.app.model.TextLayer>,
+    val overlays: List<com.vibecut.app.model.OverlayClip>,
+    val markers: List<com.vibecut.app.model.Marker>,
+    val voiceovers: List<com.vibecut.app.audio.Voiceover>,
+)

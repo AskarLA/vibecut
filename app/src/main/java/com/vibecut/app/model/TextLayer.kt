@@ -4,6 +4,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class TextAlignment { LEFT, CENTER, RIGHT }
 
+/** Подсветка звучащего слова: NONE — нет; COLOR — слово цветом выделения; BOX — плашка цвета выделения под словом. */
+enum class KaraokeMode { NONE, COLOR, BOX }
+
 /** Анимация появления/исчезновения текста. */
 enum class TextAnim(val label: String) {
     NONE("Нет"), FADE("Появление"), POP("Выскок"), SLIDE_UP("Снизу"),
@@ -72,6 +75,13 @@ data class TextLayer(
     val accentColor: Int = 0xFFB6FF3C.toInt(),
     /** Слой — субтитр (из распознавания речи): их правят списком и стилизуют все сразу. */
     val subtitle: Boolean = false,
+    /** Начало каждого слова текста (проектные мс) — для караоке; пусто или не совпало по числу слов — делим поровну. */
+    val wordTimes: List<Long> = emptyList(),
+    /** Номера слов, в которых распознавание не уверено (подсвечиваются только в редакторе). */
+    val unsure: List<Int> = emptyList(),
+    val karaoke: KaraokeMode = KaraokeMode.NONE,
+    /** Эмодзи после текста (автоэмодзи); пусто — нет. */
+    val emoji: String = "",
 )
 
 val TEXT_COLORS: List<Int> = listOf(
@@ -111,7 +121,9 @@ object TextLayers {
      * Новый текст слоя с сохранением выделенного слова: если выделенное слово осталось в тексте —
      * выделение переезжает на него, иначе снимается (старые номера символов указывали бы не туда).
      */
-    fun withText(l: TextLayer, text: String): TextLayer {
+    fun withText(l0: TextLayer, text: String): TextLayer {
+        // Текст поправили руками — пометки «не уверен» больше не нужны.
+        val l = l0.copy(unsure = emptyList())
         if (l.accentFrom < 0 || l.accentTo <= l.accentFrom) return l.copy(text = text)
         val word = l.text.substring(l.accentFrom.coerceIn(0, l.text.length), l.accentTo.coerceIn(0, l.text.length))
         val at = if (word.isBlank()) -1 else text.indexOf(word)
@@ -125,7 +137,38 @@ object TextLayers {
         else style.copy(
             id = it.id, text = it.text, startMs = it.startMs, endMs = it.endMs,
             accentFrom = it.accentFrom, accentTo = it.accentTo, keyframes = it.keyframes, subtitle = true,
+            wordTimes = it.wordTimes, unsure = it.unsure, emoji = it.emoji,
         )
+    }
+
+    /** Границы слов (символы) в тексте: слова — куски между пробелами. */
+    fun wordRanges(text: String): List<IntRange> {
+        val res = ArrayList<IntRange>()
+        var i = 0
+        while (i < text.length) {
+            while (i < text.length && text[i].isWhitespace()) i++
+            val s = i
+            while (i < text.length && !text[i].isWhitespace()) i++
+            if (i > s) res.add(s until i)
+        }
+        return res
+    }
+
+    /**
+     * Какое слово звучит в момент timeMs: по wordTimes, а если их нет или число слов изменилось после правки —
+     * время слоя делится между словами пропорционально их длине. -1 — слов нет.
+     */
+    fun activeWord(l: TextLayer, timeMs: Long): Int {
+        val ranges = wordRanges(l.text)
+        if (ranges.isEmpty()) return -1
+        val starts: List<Long> = if (l.wordTimes.size == ranges.size) l.wordTimes else {
+            val w = ranges.map { it.last - it.first + 2 }
+            val sum = w.sum().toFloat()
+            var acc = 0
+            ranges.indices.map { i -> (l.startMs + (l.endMs - l.startMs) * acc / sum).toLong().also { acc += w[i] } }
+        }
+        val i = starts.indexOfLast { it <= timeMs }
+        return i.coerceIn(0, ranges.size - 1)
     }
 
     fun visibleAt(layers: List<TextLayer>, timeMs: Long): List<TextLayer> =

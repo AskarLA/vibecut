@@ -11,6 +11,7 @@ import android.os.Build
 import com.vibecut.app.audio.Subtitles
 import com.vibecut.app.audio.Subtitles.SubLine
 import com.vibecut.app.model.Clip
+import com.vibecut.app.model.AutoEmoji
 import com.vibecut.app.model.Easing
 import com.vibecut.app.model.Keyframe
 import com.vibecut.app.model.Keyframes
@@ -98,6 +99,9 @@ object Highlights {
      */
     suspend fun analyze(
         context: Context, uri: Uri, mode: HighlightMode, targetLenMs: Long, count: Int,
+        /** «Что найти» словами: моменты, где об этом говорят, получают большой плюс. Пусто — без запроса. */
+        query: String = "",
+        lang: Subtitles.Lang = Subtitles.Lang.RU,
         onProgress: (Float, String) -> Unit,
     ): List<Highlight> = withContext(Dispatchers.IO) {
         val clip = Clip.load(context, uri) ?: error("Не удалось открыть видео")
@@ -123,11 +127,12 @@ object Highlights {
         val regions = if (dur <= regionMs * 6 / 5) listOf(0L until dur)
         // Кандидатов вдвое больше, чем нужно шортсов (было втрое): Whisper — самая долгая часть,
         // а лучшие по громкости и живости окна почти всегда попадают в первую половину списка.
-        else candidateRegions(rms, ENV_STEP_MS, regionMs, count * 2)
+        // С запросом — шире: нужное место может быть и не самым громким.
+        else candidateRegions(rms, ENV_STEP_MS, regionMs, if (query.isBlank()) count * 2 else count * 4)
         val clips = regions.map { clip.copy(startMs = it.first, endMs = min(dur, it.last + 1)) }
         val lines = try {
             val starts = Track.starts(clips)
-            val raw = Subtitles.recognize(context, clips, { onProgress(0.3f + 0.6f * it, "Расшифровываю речь…") })
+            val raw = Subtitles.recognize(context, clips, { onProgress(0.3f + 0.6f * it, "Расшифровываю речь…") }, language = lang)
             // Проектное время → исходное; у краёв регионов предложения обрезаны — отбрасываем.
             raw.mapNotNull { l ->
                 val k = (clips.indices).lastOrNull { starts[it] <= l.startMs } ?: return@mapNotNull null
@@ -136,7 +141,9 @@ object Highlights {
                 val e = l.endMs - starts[k] + c.startMs
                 val headCut = c.startMs > 0 && s < c.startMs + 3_000
                 val tailCut = c.endMs < dur && e > c.endMs - 2_000
-                if (headCut || tailCut) null else SubLine(s, e, l.text)
+                val shift = c.startMs - starts[k]
+                if (headCut || tailCut) null
+                else SubLine(s, e, l.text, l.words.map { it.copy(startMs = it.startMs + shift, endMs = it.endMs + shift) })
             }
         } catch (e: CancellationException) {
             throw e
@@ -144,7 +151,7 @@ object Highlights {
             emptyList() // без модели — ранжируем по энергии и паузам
         }
         onProgress(0.92f, "Ищу лучшие куски…")
-        val res = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count)
+        val res = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count, query)
         for (h in res) {
             transcripts[tKey(uri, h.startMs, h.endMs)] = lines.filter { it.endMs > h.startMs && it.startMs < h.endMs }
         }
@@ -155,6 +162,14 @@ object Highlights {
     // ======================================================================================
     // Чистые функции оценки (без Android) — их проверяет HighlightsTest
     // ======================================================================================
+
+    /** Основы слов запроса (первые 5 букв слов от 3 букв): ловят падежи и формы — «деньги» найдёт «деньгах». */
+    fun queryStems(query: String): List<String> =
+        query.lowercase().split(' ', ',', '.', '!', '?', ';', ':').map { it.trim() }.filter { it.count(Char::isLetterOrDigit) >= 3 }
+            .map { it.take(5) }.distinct()
+
+    private fun matchCount(text: String, stems: List<String>): Int =
+        text.lowercase().split(' ', ',', '.', '!', '?', ';', ':', '«', '»', '"').count { w -> w.length >= 3 && stems.any { w.startsWith(it) } }
 
     /** Порог речи: ниже — пауза. Относительный, чтобы работать и на тихих, и на громких записях. */
     fun speechThreshold(env: FloatArray): Float {
@@ -304,7 +319,8 @@ object Highlights {
      * Лучшие окна подкаста. env — RMS по [stepMs] от начала видео, lines — расшифровка в исходном времени
      * (может быть пустой: тогда границы берутся по паузам, а текстовые признаки равны нулю).
      */
-    fun rankPodcast(env: FloatArray, stepMs: Long, lines: List<SubLine>, targetLenMs: Long, count: Int): List<Highlight> {
+    fun rankPodcast(env: FloatArray, stepMs: Long, lines: List<SubLine>, targetLenMs: Long, count: Int, query: String = ""): List<Highlight> {
+        val qStems = queryStems(query)
         if (env.isEmpty() || count <= 0) return emptyList()
         val total = env.size * stepMs
         val thr = speechThreshold(env)
@@ -371,8 +387,15 @@ object Highlights {
                 val hook = first.contains('?') || first.contains('!') || strongCount(first) > 0
                 val raw = 0.18f * sVar + 0.20f * sRate + 0.20f * sPunct + 0.18f * sStrong +
                     0.08f * sLaugh + 0.08f * sLoud + (if (hook) 0.18f else 0f)
-                val score = (raw * (0.5f + 0.5f * clamp01(ratio / 0.7f))).coerceIn(0f, 1f)
+                // Запрос важнее «живости»: окно с нужными словами почти всегда выше окна без них.
+                // Важно и упоминание (хоть пара слов), и доля фраз по теме: момент целиком «про это» лучше задевшего краем.
+                val win = sents.subList(i, j + 1)
+                val qHits = if (qStems.isEmpty()) 0 else win.sumOf { matchCount(it.text, qStems) }
+                val qFrac = if (qStems.isEmpty()) 0f else win.count { matchCount(it.text, qStems) > 0 }.toFloat() / win.size
+                val sQuery = 0.4f * clamp01(qHits / 2f) + 0.6f * qFrac
+                val score = ((raw * (0.5f + 0.5f * clamp01(ratio / 0.7f))) * (if (qStems.isEmpty()) 1f else 0.4f) + 0.6f * sQuery).coerceIn(0f, 1f)
                 val reasons = ArrayList<String>()
+                if (qHits > 0) reasons.add("По запросу")
                 if (hook) reasons.add("Цепляющее начало")
                 if (sPunct > 0.3f) reasons.add("Вопросы и восклицания")
                 if (sStrong > 0.3f) reasons.add("Яркие слова")
@@ -548,7 +571,7 @@ object Highlights {
         }
 
         val total = Track.total(clips)
-        val texts = if (mode == HighlightMode.PODCAST) subtitleLayers(lines, keeps, pre, total) else emptyList()
+        val texts = if (mode == HighlightMode.PODCAST) AutoEmoji.apply(subtitleLayers(lines, keeps, pre, total), on = true) else emptyList()
 
         val created = store.create("Шорт: " + h.title.take(40), clips)
         val project = created.copy(texts = texts)
@@ -561,7 +584,9 @@ object Highlights {
         transcripts[tKey(uri, h.startMs, h.endMs)]?.let { return it }
         return try {
             val c = src.copy(id = Clip.nextId(), startMs = h.startMs.coerceAtLeast(0L), endMs = min(h.endMs, src.sourceMs))
-            Subtitles.recognize(context, listOf(c), {}).map { SubLine(it.startMs + c.startMs, it.endMs + c.startMs, it.text) }
+            Subtitles.recognize(context, listOf(c), {}).map { l ->
+                SubLine(l.startMs + c.startMs, l.endMs + c.startMs, l.text, l.words.map { it.copy(startMs = it.startMs + c.startMs, endMs = it.endMs + c.startMs) })
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -627,10 +652,11 @@ object Highlights {
         }
     }
 
-    private class WordT(val startMs: Long, val endMs: Long, val text: String)
+    private class WordT(val startMs: Long, val endMs: Long, val text: String, val p: Float = 1f)
 
-    /** Слова строки: время раздаётся пропорционально длине слов (Whisper отдаёт только строки). */
+    /** Слова строки: настоящее время от Whisper, а если его нет — пропорционально длине слов. */
     private fun wordTimes(l: SubLine): List<WordT> {
+        if (l.words.isNotEmpty()) return l.words.map { WordT(it.startMs, it.endMs, it.text, it.p) }
         val ws = l.text.split(' ').filter { it.isNotBlank() }
         if (ws.isEmpty()) return emptyList()
         val weights = ws.map { it.count { c -> c.isLetterOrDigit() }.coerceAtLeast(1) + 1 }
@@ -645,7 +671,7 @@ object Highlights {
     }
 
     /** Междометия и заминки, которые Whisper пишет словами: в субтитрах они только мешают. */
-    private val FILLERS = setOf("м", "мм", "ммм", "м-м", "м-м-м", "э", "ээ", "эээ", "э-э", "эм", "а-а", "хм", "мгм", "угу")
+    private val FILLERS = CleanCut.FILLERS + setOf("угу")
 
     /** Служебные слова: их не выделяем цветом, даже если они длинные. */
     private val STOP = setOf(
@@ -671,8 +697,8 @@ object Highlights {
      * а не мельчает. Фраза рвётся на знаках препинания и паузах — читается так же, как звучит.
      */
     private fun subtitleLayers(lines: List<SubLine>, keeps: List<LongRange>, pre: List<Long>, total: Long): List<TextLayer> {
-        class W(val s: Long, val e: Long, val text: String)
-        val words = lines.flatMap { wordTimes(it) }.mapNotNull { w -> cleanWord(w.text)?.let { W(w.startMs, w.endMs, it) } }
+        class W(val s: Long, val e: Long, val text: String, val p: Float)
+        val words = lines.flatMap { wordTimes(it) }.mapNotNull { w -> cleanWord(w.text)?.let { W(w.startMs, w.endMs, it, w.p) } }
 
         // Фразы: до 4 слов и ~20 букв; рвём после точки, запятой, вопроса и на паузе дольше 350 мс.
         val phrases = ArrayList<List<W>>()
@@ -695,7 +721,7 @@ object Highlights {
         }
         if (carry.isNotEmpty()) merged.add(carry)
 
-        class Placed(val s: Long, val e: Long, val text: String, val accent: IntRange?)
+        class Placed(val s: Long, val e: Long, val text: String, val accent: IntRange?, val times: List<Long>, val unsure: List<Int>)
         val placed = ArrayList<Placed>()
         for (ph in merged) {
             val mid = (ph.first().s + ph.last().e) / 2
@@ -724,7 +750,10 @@ object Highlights {
                     from until from + t.length
                 }
             }
-            placed.add(Placed(s, max(e, s + 250), text, accent))
+            // Время каждого слова в готовом ролике — для караоке; слова, в которых Whisper не уверен, — для редактора.
+            val times = ph.map { w -> pre[k] + (w.s.coerceIn(keeps[k].first, keeps[k].last) - keeps[k].first) }
+            val unsure = ph.indices.filter { ph[it].p < Subtitles.UNSURE_P }
+            placed.add(Placed(s, max(e, s + 250), text, accent, times, unsure))
         }
         placed.sortBy { it.s }
         return placed.mapIndexedNotNull { i, p ->
@@ -732,7 +761,7 @@ object Highlights {
             val nextStart = placed.getOrNull(i + 1)?.s ?: total
             val end = min(p.e + 400, nextStart).coerceAtMost(total)
             if (end - p.s < 120) return@mapIndexedNotNull null
-            TextLayers.subtitle(TextLayers.nextId(), p.text, p.s, end, p.accent)
+            TextLayers.subtitle(TextLayers.nextId(), p.text, p.s, end, p.accent).copy(wordTimes = p.times, unsure = p.unsure)
         }
     }
 

@@ -84,6 +84,8 @@ fun HighlightsScreen(
     var mode by remember { mutableStateOf(HighlightMode.PODCAST) }
     var lengthSec by remember { mutableStateOf(30) }
     var count by remember { mutableStateOf(5) }
+    var query by remember { mutableStateOf("") }
+    var lang by remember { mutableStateOf(com.vibecut.app.audio.Subtitles.Lang.RU) }
     var progress by remember { mutableFloatStateOf(0f) }
     var label by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -107,7 +109,7 @@ fun HighlightsScreen(
         stage = HlStage.ANALYZING
         job = scope.launch {
             try {
-                val res = Highlights.analyze(context, uri, mode, lengthSec * 1000L, count) { p, text ->
+                val res = Highlights.analyze(context, uri, mode, lengthSec * 1000L, count, query, lang) { p, text ->
                     progress = p; label = text
                 }
                 found = res
@@ -169,6 +171,7 @@ fun HighlightsScreen(
                 lengthSec = lengthSec, onLength = { lengthSec = it },
                 count = count, onCount = { count = it },
                 error = error, onPick = onPickVideo, onFind = ::find,
+                query = query, onQuery = { query = it }, lang = lang, onLang = { lang = it },
             )
             HlStage.ANALYZING, HlStage.CREATING -> Column(
                 Modifier.fillMaxSize().padding(24.dp),
@@ -213,12 +216,17 @@ fun HighlightsScreen(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun HlSetup(
     videoUri: Uri?, mode: HighlightMode, onMode: (HighlightMode) -> Unit,
     lengthSec: Int, onLength: (Int) -> Unit, count: Int, onCount: (Int) -> Unit,
     error: String?, onPick: () -> Unit, onFind: () -> Unit,
+    query: String = "", onQuery: (String) -> Unit = {},
+    lang: com.vibecut.app.audio.Subtitles.Lang = com.vibecut.app.audio.Subtitles.Lang.RU,
+    onLang: (com.vibecut.app.audio.Subtitles.Lang) -> Unit = {},
 ) {
+    var editQuery by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         error?.let { Text(it, color = VC.Fx, fontSize = 14.sp) }
 
@@ -266,6 +274,27 @@ private fun HlSetup(
         Text("Сколько роликов", color = VC.Mute, fontSize = 13.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(3, 5, 10).forEach { HlChoice("$it", it == count, Modifier.weight(1f)) { onCount(it) } }
+        }
+
+        if (mode == HighlightMode.PODCAST) {
+            Text("Язык речи", color = VC.Mute, fontSize = 13.sp)
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.vibecut.app.audio.Subtitles.Lang.entries.forEach { l -> VcChip(l.title, l == lang) { onLang(l) } }
+            }
+            // «Что найти»: например «деньги и бизнес» — моменты, где об этом говорят, пойдут первыми.
+            Text("Что найти (необязательно)", color = VC.Mute, fontSize = 13.sp)
+            Column(
+                Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
+                    .border(1.dp, VC.Line, RoundedCornerShape(12.dp)).clickable { editQuery = true }.padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    query.ifBlank { "Например: деньги, первый бизнес, ошибки" },
+                    color = if (query.isBlank()) VC.Mute else VC.Fg, fontSize = 15.sp,
+                )
+            }
+            if (editQuery) TextEditDialog("Что найти в видео", query, maxLen = 80, onChange = onQuery, onDone = { editQuery = false })
         }
 
         Spacer(Modifier.height(4.dp))
