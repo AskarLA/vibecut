@@ -66,6 +66,12 @@ data class TextLayer(
     val animOut: TextAnim = TextAnim.NONE,
     val animOutMs: Long = 500L,
     val keyframes: List<Keyframe> = emptyList(),
+    /** Выделенное слово: символы [accentFrom, accentTo) показанного текста рисуются цветом accentColor. -1 — нет. */
+    val accentFrom: Int = -1,
+    val accentTo: Int = -1,
+    val accentColor: Int = 0xFFB6FF3C.toInt(),
+    /** Слой — субтитр (из распознавания речи): их правят списком и стилизуют все сразу. */
+    val subtitle: Boolean = false,
 )
 
 val TEXT_COLORS: List<Int> = listOf(
@@ -83,6 +89,44 @@ object TextLayers {
     private val counter = AtomicLong(1)
 
     fun nextId(): Long = counter.getAndIncrement()
+
+    /**
+     * Субтитр в стиле шортсов с подкастов: белый жирный текст с тенью чуть ниже центра, без плашки;
+     * accent — выделенное цветом слово (символы текста). Этим же видом пользуются «Автосубтитры» и «Лучшие моменты».
+     */
+    fun subtitle(id: Long, text: String, startMs: Long, endMs: Long, accent: IntRange? = null): TextLayer = TextLayer(
+        id = id, text = text, startMs = startMs, endMs = endMs,
+        y = 0.14f, size = 0.62f, fontId = "black", bold = true, lineHeight = 0.95f,
+        colorArgb = 0xFFFFFFFF.toInt(),
+        outline = true, outlineWidth = 0.07f, outlineColor = 0xFF000000.toInt(),
+        shadow = true, shadowColor = 0xB3000000.toInt(), shadowBlur = 0.18f, shadowDy = 0.05f,
+        uppercase = false, boxEnabled = false,
+        accentFrom = accent?.first ?: -1, accentTo = accent?.let { it.last + 1 } ?: -1,
+        accentColor = 0xFFB6FF3C.toInt(),
+        animIn = TextAnim.POP, animInMs = 120L,
+        subtitle = true,
+    )
+
+    /**
+     * Новый текст слоя с сохранением выделенного слова: если выделенное слово осталось в тексте —
+     * выделение переезжает на него, иначе снимается (старые номера символов указывали бы не туда).
+     */
+    fun withText(l: TextLayer, text: String): TextLayer {
+        if (l.accentFrom < 0 || l.accentTo <= l.accentFrom) return l.copy(text = text)
+        val word = l.text.substring(l.accentFrom.coerceIn(0, l.text.length), l.accentTo.coerceIn(0, l.text.length))
+        val at = if (word.isBlank()) -1 else text.indexOf(word)
+        return if (at < 0) l.copy(text = text, accentFrom = -1, accentTo = -1)
+        else l.copy(text = text, accentFrom = at, accentTo = at + word.length)
+    }
+
+    /** Стиль одного слоя на все субтитры: текст, время, выделенное слово и ключи у каждого свои. */
+    fun applySubtitleStyle(all: List<TextLayer>, style: TextLayer): List<TextLayer> = all.map {
+        if (!it.subtitle) it
+        else style.copy(
+            id = it.id, text = it.text, startMs = it.startMs, endMs = it.endMs,
+            accentFrom = it.accentFrom, accentTo = it.accentTo, keyframes = it.keyframes, subtitle = true,
+        )
+    }
 
     fun visibleAt(layers: List<TextLayer>, timeMs: Long): List<TextLayer> =
         layers.filter { timeMs >= it.startMs && timeMs < it.endMs && it.text.isNotBlank() }

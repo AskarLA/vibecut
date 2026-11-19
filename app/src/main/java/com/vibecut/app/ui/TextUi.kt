@@ -181,19 +181,25 @@ fun TextPanel(
 
         when (tab) {
             0 -> {
-                OutlinedTextField(
-                    value = layer.text,
-                    onValueChange = { if (it.length <= 120) onChange(layer.copy(text = it)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Текст", fontSize = 12.sp) },
-                    maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = VC.Fg, unfocusedTextColor = VC.Fg,
-                        focusedContainerColor = VC.Card, unfocusedContainerColor = VC.Card,
-                        focusedBorderColor = VC.Lime, unfocusedBorderColor = VC.Line,
-                        cursorColor = VC.Lime, focusedLabelColor = VC.Lime, unfocusedLabelColor = VC.Mute,
-                    ),
-                )
+                // Правка в окне над клавиатурой: поле внутри панели клавиатура закрывала целиком.
+                var editingText by remember { mutableStateOf(false) }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
+                        .border(1.dp, VC.Line, RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "Изменить текст") { editingText = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("Текст · нажмите, чтобы изменить", color = VC.Mute, fontSize = 11.sp)
+                    Text(layer.text.ifBlank { " " }, color = VC.Fg, fontSize = 15.sp, maxLines = 3)
+                }
+                if (editingText) {
+                    TextEditDialog(
+                        title = "Текст",
+                        text = layer.text,
+                        onChange = { onChange(com.vibecut.app.model.TextLayers.withText(layer, it)) },
+                        onDone = { editingText = false },
+                    )
+                }
                 TxtSwitch("ВСЕ ЗАГЛАВНЫЕ", layer.uppercase) { onChange(layer.copy(uppercase = it)) }
                 TxtSlider("Позиция X", "${(layer.x * 100).roundToInt()}%", layer.x * 100f, -50f..50f, colors) {
                     onChange(layer.copy(x = it / 100f))
@@ -405,7 +411,7 @@ private fun TxtAnimRow(current: TextAnim, onPick: (TextAnim) -> Unit) {
 
 /** Сетка шрифтов 2 в ряд; каждая плитка набрана своим шрифтом. */
 @Composable
-private fun TxtFontGrid(current: String, onPick: (String) -> Unit) {
+internal fun TxtFontGrid(current: String, onPick: (String) -> Unit) {
     val ctx = LocalContext.current
     Fonts.all.chunked(2).forEach { pair ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -436,7 +442,7 @@ private fun TxtFontGrid(current: String, onPick: (String) -> Unit) {
 
 /** Палитра кружков и свой цвет через HSV-ползунки. Возвращает непрозрачный цвет. */
 @Composable
-private fun TxtColorPicker(color: Int, onPick: (Int) -> Unit) {
+internal fun TxtColorPicker(color: Int, onPick: (Int) -> Unit) {
     var custom by remember { mutableStateOf(false) }
     val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(color, it) }
     // Оттенок помним отдельно: у серых и чёрного он из цвета не восстановить.
@@ -480,7 +486,7 @@ private fun TxtColorPicker(color: Int, onPick: (Int) -> Unit) {
 private fun txtSec(ms: Long): String = "%.1f с".format(ms / 1000f)
 
 @Composable
-private fun TxtChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun TxtChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     Box(
         Modifier.heightIn(min = 44.dp).clip(shape)
@@ -491,7 +497,7 @@ private fun TxtChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TxtSlider(
+internal fun TxtSlider(
     label: String,
     value: String,
     v: Float,
@@ -509,7 +515,7 @@ private fun TxtSlider(
 }
 
 @Composable
-private fun TxtSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun TxtSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = VC.Fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
         Switch(

@@ -261,6 +261,8 @@ fun EditorScreen(
     var gradeBypass by remember { mutableStateOf(false) }
     var scopeMode by remember { mutableStateOf(ScopeMode.WAVEFORM) }
     var selectedText by remember { mutableStateOf<Long?>(null) }
+    // Редактор субтитров: какая фраза открыта для правки (по нажатию на таймлайне).
+    var subsEditFocus by remember { mutableStateOf<Long?>(null) }
     // Видео на слоях над основной дорожкой и выбранный слой.
     var overlays by remember { mutableStateOf(project.overlays) }
     var selectedLayer by remember { mutableStateOf<Long?>(null) }
@@ -782,6 +784,13 @@ fun EditorScreen(
         animPanel = "subs"
     }
 
+    /** Список субтитров для правки; focus — фраза, которую сразу открыть. */
+    fun openSubtitleEditor(focus: Long?) {
+        player.pause(); selected = -1; selectedText = null; selectedLayer = null
+        subsEditFocus = focus
+        animPanel = "subsEdit"
+    }
+
     fun recognizeSubs() {
         if (list.isEmpty()) return
         val clipsNow = list
@@ -1196,6 +1205,12 @@ fun EditorScreen(
                             texts = texts,
                             selectedText = selectedText,
                             onTextTap = { id ->
+                                // Субтитры правятся списком: по одному крошечному блоку на таймлайне это мучение.
+                                if (texts.firstOrNull { it.id == id }?.subtitle == true) {
+                                    openSubtitleEditor(id)
+                                    seekGlobal(seekPoint(texts.first { it.id == id }))
+                                    return@Timeline
+                                }
                                 selected = -1
                                 selectedLayer = null
                                 selectedText = if (selectedText == id) null else id
@@ -1417,9 +1432,22 @@ fun EditorScreen(
                                 texts = texts + Subtitles.toTextLayers(lines) { TextLayers.nextId() }
                                 toast = "Субтитры добавлены: ${lines.size}"
                                 subsState = SubtitlesUiState.Ready
-                                closePanel()
+                                // Сразу список: можно проверить и поправить текст.
+                                openSubtitleEditor(null)
                             },
-                            onDone = { closePanel() }
+                            onDone = { closePanel() },
+                            existing = texts.count { it.subtitle },
+                            onEdit = { openSubtitleEditor(null) },
+                        )
+                    }
+                    animPanel == "subsEdit" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        SubtitleEditor(
+                            texts = texts,
+                            positionMs = position,
+                            focusId = subsEditFocus,
+                            onChange = { texts = it },
+                            onSeek = { ms -> player.pause(); seekGlobal(ms) },
+                            onDone = { closePanel() },
                         )
                     }
                     animPanel == "auto" -> PanelHost(scroll = true, onClose = { closePanel() }) {

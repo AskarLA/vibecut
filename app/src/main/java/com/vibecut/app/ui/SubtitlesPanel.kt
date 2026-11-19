@@ -51,12 +51,16 @@ fun SubtitlesPanel(
     onRecognize: () -> Unit,
     onApply: (List<Subtitles.SubLine>) -> Unit,
     onDone: () -> Unit,
+    /** Сколько субтитров уже есть в проекте: тогда наверху кнопка «Править». */
+    existing: Int = 0,
+    onEdit: () -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         VcPanelHeader("Автосубтитры", onDone)
+        if (existing > 0) VcButton("Править субтитры ($existing)", Modifier.fillMaxWidth(), onClick = onEdit)
         when (state) {
             SubtitlesUiState.Ready -> {
                 SbHint("Речь распознаётся на телефоне, без интернета. На длинном видео это займёт время")

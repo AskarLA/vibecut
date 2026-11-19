@@ -356,6 +356,8 @@ class ProjectStore(context: Context) {
         put("boxOpacity", t.boxOpacity.toDouble())
         put("boxPadding", t.boxPadding.toDouble())
         put("boxRadius", t.boxRadius.toDouble())
+        if (t.accentFrom >= 0) { put("accentFrom", t.accentFrom); put("accentTo", t.accentTo); put("accentColor", t.accentColor) }
+        if (t.subtitle) put("subtitle", true)
         t.gradient?.let { g ->
             put("gradient", JSONObject().apply {
                 put("from", g.from); put("to", g.to); put("angle", g.angleDeg.toDouble())
@@ -537,6 +539,10 @@ class ProjectStore(context: Context) {
             boxOpacity = f("boxOpacity", d.boxOpacity),
             boxPadding = f("boxPadding", d.boxPadding),
             boxRadius = f("boxRadius", d.boxRadius),
+            accentFrom = o.optInt("accentFrom", -1),
+            accentTo = o.optInt("accentTo", -1),
+            accentColor = o.optInt("accentColor", d.accentColor),
+            subtitle = o.optBoolean("subtitle", false),
             gradient = o.optJSONObject("gradient")?.let { g ->
                 TextGradient(g.optInt("from", d.colorArgb), g.optInt("to", d.colorArgb), g.optDouble("angle", 90.0).toFloat())
             },

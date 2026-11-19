@@ -72,7 +72,8 @@ object Highlights {
     private const val MAX_HOLE_MS = 4_000L  // дыра между предложениями внутри окна
     private const val THUMB_SIDE = 64
     private const val THUMB_STEP_MS = 500L
-    private const val ACCENT_ZOOM = 0.08f
+    private const val ACCENT_ZOOM = 0.05f
+    private const val JUMP_ZOOM = 1.22f
     private const val ACCENT_UP_MS = 250L
     private const val ACCENT_DOWN_MS = 350L
 
@@ -519,14 +520,19 @@ object Highlights {
         }
         val accentsProject = accentsSrc.mapNotNull { toProject(it) }
 
-        // Ключи на каждом куске: базовое кадрирование + наезды.
+        // Скачки кадра (PODCAST): на новой мысли и на склейках пауз план меняется общий ↔ крупный.
+        val jumps = if (mode == HighlightMode.PODCAST) jumpTimes(lines, pre.dropLast(1), ::toProject) else emptyList()
+
+        // Ключи на каждом куске: базовое кадрирование + лёгкие наезды на акцентах + скачки плана.
         val starts = Track.starts(clips)
         clips = clips.mapIndexed { i, c ->
             val base = try {
                 if (track.isEmpty()) emptyList() else Tracking.autoReframe(c, track, aspect)
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { emptyList() }
             val local = accentsProject.map { it - starts[i] }.filter { it in 0 until c.lengthMs }
-            c.copy(keyframes = withAccents(base, fill, c.lengthMs, local))
+            val withAcc = withAccents(base, fill, c.lengthMs, local)
+            val startLevel = jumps.count { it <= starts[i] } % 2
+            c.copy(keyframes = withJumps(withAcc, c.lengthMs, jumps.map { it - starts[i] }, startLevel))
         }
 
         // Переходы на сменах кадра (FILM): между кусками одного куска keepRanges.
@@ -638,47 +644,131 @@ object Highlights {
         }
     }
 
-    /** Субтитры по словам: крупно, жирно, с плашкой, «выскок»; сильные слова — лаймовые. */
-    private fun subtitleLayers(lines: List<SubLine>, keeps: List<LongRange>, pre: List<Long>, total: Long): List<TextLayer> {
-        // Короткие слова (< 3 букв) склеиваем со следующим, чтобы не мигали.
-        val chunks = ArrayList<WordT>()
-        var pending: WordT? = null
-        for (w in lines.flatMap { wordTimes(it) }) {
-            val p = pending
-            val merged = if (p == null) w else WordT(p.startMs, w.endMs, p.text + " " + w.text)
-            if (merged.text.count { it.isLetterOrDigit() } < 3 && p == null) pending = merged
-            else { chunks.add(merged); pending = null }
-        }
-        pending?.let { chunks.add(it) }
+    /** Междометия и заминки, которые Whisper пишет словами: в субтитрах они только мешают. */
+    private val FILLERS = setOf("м", "мм", "ммм", "м-м", "м-м-м", "э", "ээ", "эээ", "э-э", "эм", "а-а", "хм", "мгм", "угу")
 
-        class Placed(val s: Long, val e: Long, val text: String, val strong: Boolean)
+    /** Служебные слова: их не выделяем цветом, даже если они длинные. */
+    private val STOP = setOf(
+        "это", "этот", "эта", "эти", "того", "тому", "потому", "поэтому", "который", "которая", "которые", "когда",
+        "тоже", "также", "очень", "просто", "чтобы", "если", "может", "были", "было", "будет", "есть", "всего",
+        "вообще", "сейчас", "теперь", "только", "можно", "нужно", "какой", "какая", "какие", "такой", "такая",
+        "такие", "своей", "своих", "свой", "кстати", "значит", "короче", "типа", "потом", "здесь", "там", "тогда",
+    )
+
+    private fun letters(s: String) = s.count { it.isLetterOrDigit() }
+
+    /** Слово без тире диалога и кавычек; null — заминка или пустое. */
+    private fun cleanWord(w: String): String? {
+        val t = w.trim().trimStart('-', '—', '–', '"', '«', '(', '[').trimEnd('"', '»', ')', ']')
+        if (letters(t) == 0) return null
+        val core = t.lowercase().trimEnd('.', ',', '!', '?', ';', ':', '…')
+        return if (core in FILLERS) null else t
+    }
+
+    /**
+     * Субтитры как в шортсах с подкастов: фразы по 2–4 слова, белый жирный текст с тенью под лицом,
+     * главное слово фразы — лаймовым. Размер у всех фраз одинаковый: длинная фраза переносится на 2 строки,
+     * а не мельчает. Фраза рвётся на знаках препинания и паузах — читается так же, как звучит.
+     */
+    private fun subtitleLayers(lines: List<SubLine>, keeps: List<LongRange>, pre: List<Long>, total: Long): List<TextLayer> {
+        class W(val s: Long, val e: Long, val text: String)
+        val words = lines.flatMap { wordTimes(it) }.mapNotNull { w -> cleanWord(w.text)?.let { W(w.startMs, w.endMs, it) } }
+
+        // Фразы: до 4 слов и ~20 букв; рвём после точки, запятой, вопроса и на паузе дольше 350 мс.
+        val phrases = ArrayList<List<W>>()
+        var cur = ArrayList<W>()
+        for ((i, w) in words.withIndex()) {
+            cur.add(w)
+            val next = words.getOrNull(i + 1)
+            val chars = cur.sumOf { it.text.length } + cur.size - 1
+            val punct = w.text.last() in ".,!?;:…"
+            val pause = next != null && next.s - w.e > 350
+            if (next == null || cur.size >= 4 || chars >= 20 || punct || pause) { phrases.add(cur); cur = ArrayList() }
+        }
+        // Одиночное короткое слово («и», «да») не мигает отдельно — приклеиваем к следующей фразе.
+        val merged = ArrayList<List<W>>()
+        var carry: List<W> = emptyList()
+        for (ph in phrases) {
+            val all = carry + ph
+            if (all.size == 1 && letters(all[0].text) < 3) { carry = all; continue }
+            merged.add(all); carry = emptyList()
+        }
+        if (carry.isNotEmpty()) merged.add(carry)
+
+        class Placed(val s: Long, val e: Long, val text: String, val accent: IntRange?)
         val placed = ArrayList<Placed>()
-        for (c in chunks) {
-            val mid = (c.startMs + c.endMs) / 2
+        for (ph in merged) {
+            val mid = (ph.first().s + ph.last().e) / 2
             val k = keeps.indexOfFirst { mid >= it.first && mid <= it.last }
             if (k < 0) continue
-            val s = pre[k] + (max(c.startMs, keeps[k].first) - keeps[k].first)
-            val e = pre[k] + (min(c.endMs, keeps[k].last + 1) - keeps[k].first)
-            val text = c.text.trim().trim('"', '«', '»', '(', ')').trimEnd('.', ',', ';', ':', '…')
-            if (text.isBlank()) continue
-            placed.add(Placed(s, max(e, s + 200), text, c.text.contains('!') || c.text.contains('?') || strongCount(c.text) > 0))
+            val s = pre[k] + (max(ph.first().s, keeps[k].first) - keeps[k].first)
+            val e = pre[k] + (min(ph.last().e, keeps[k].last + 1) - keeps[k].first)
+            val parts = ph.map { it.text.trimEnd('.', ',', ';', ':', '…') }
+            val text = parts.joinToString(" ")
+            // Главное слово: сильное, с ! или ?, иначе самое длинное не служебное (от 6 букв).
+            val best = parts.withIndex().maxByOrNull { (_, t) ->
+                val low = t.lowercase().trimEnd('!', '?')
+                when {
+                    low in STOP -> -1
+                    strongCount(t) > 0 -> 100 + letters(t)
+                    t.endsWith('!') || t.endsWith('?') -> 50 + letters(t)
+                    else -> letters(t)
+                }
+            }
+            val accent = best?.let { (idx, t) ->
+                val low = t.lowercase().trimEnd('!', '?')
+                val strong = strongCount(t) > 0 || t.endsWith('!') || t.endsWith('?')
+                if (low in STOP || (!strong && letters(t) < 6)) null
+                else {
+                    val from = parts.take(idx).sumOf { it.length + 1 }
+                    from until from + t.length
+                }
+            }
+            placed.add(Placed(s, max(e, s + 250), text, accent))
         }
         placed.sortBy { it.s }
         return placed.mapIndexedNotNull { i, p ->
+            // Фраза висит до начала следующей, но не дольше 400 мс после последнего слова.
             val nextStart = placed.getOrNull(i + 1)?.s ?: total
-            val end = min(p.e, nextStart).coerceAtMost(total)
-            if (end - p.s < 100) return@mapIndexedNotNull null
-            // Ширина кадра ограничивает размер: ~0,6 высоты шрифта на букву, заглавные шире.
-            val size = min(1.9f, 9.6f / p.text.length.coerceAtLeast(1))
-            TextLayer(
-                id = TextLayers.nextId(), text = p.text, startMs = p.s, endMs = end,
-                y = 0.2f, size = size,
-                colorArgb = if (p.strong) 0xFFB6FF3C.toInt() else 0xFFF4F5F0.toInt(),
-                bold = true, outline = true, outlineWidth = 0.12f, shadow = false, uppercase = true,
-                boxEnabled = true, boxColor = 0xFF000000.toInt(), boxOpacity = 0.5f,
-                animIn = TextAnim.POP, animInMs = 140L,
-            )
+            val end = min(p.e + 400, nextStart).coerceAtMost(total)
+            if (end - p.s < 120) return@mapIndexedNotNull null
+            TextLayers.subtitle(TextLayers.nextId(), p.text, p.s, end, p.accent)
         }
+    }
+
+    /**
+     * Скачки кадра, как в шортсах с подкастов: на новой мысли план резко меняется — общий ↔ крупный.
+     * Масштаб умножается на [JUMP_ZOOM] на каждом втором отрезке между скачками (ступенькой, без плавности).
+     * x и y тоже умножаются, чтобы лицо, поставленное автокадром в центр, там и осталось; y чуть сдвигается
+     * вниз — лицо обычно в верхней трети, и без сдвига крупный план срезал бы макушку.
+     * [jumpsMs] — время скачков от начала клипа; [startLevel] — 1, если клип начинается крупным планом.
+     */
+    fun withJumps(keys: List<Keyframe>, lengthMs: Long, jumpsMs: List<Long>, startLevel: Int): List<Keyframe> {
+        val js = jumpsMs.filter { it in 1 until lengthMs }.sorted()
+        if (keys.isEmpty() || (js.isEmpty() && startLevel == 0)) return keys
+        fun level(t: Long) = (startLevel + js.count { it <= t }) % 2
+        val times = sortedSetOf<Long>()
+        keys.forEach { times.add(it.timeMs) }
+        for (j in js) { times.add(j - 1); times.add(j) }
+        return times.filter { it in 0..lengthMs }.map { t ->
+            val b = Keyframes.at(keys, t)
+            if (level(t) == 0) Keyframe(t, b, Easing.LINEAR)
+            else Keyframe(t, b.copy(x = b.x * JUMP_ZOOM, y = b.y * JUMP_ZOOM + (JUMP_ZOOM - 1f) * 0.15f, scale = b.scale * JUMP_ZOOM), Easing.LINEAR)
+        }
+    }
+
+    /** Где менять план: новая фраза после точки, вопроса или паузы и склейки на вырезанных паузах; не чаще раза в 2,5 с. */
+    private fun jumpTimes(lines: List<SubLine>, keepStartsProject: List<Long>, toProject: (Long) -> Long?): List<Long> {
+        val cand = ArrayList<Long>()
+        cand.addAll(keepStartsProject.drop(1))
+        for ((i, l) in lines.withIndex()) {
+            val prev = lines.getOrNull(i - 1) ?: continue
+            val sentenceEnd = prev.text.trimEnd().lastOrNull() in setOf('.', '!', '?', '…')
+            if (sentenceEnd || l.startMs - prev.endMs > 500) toProject(l.startMs)?.let { cand.add(it) }
+        }
+        val res = ArrayList<Long>()
+        for (t in cand.sorted()) if (t >= 2500 && (res.isEmpty() || t - res.last() >= 2500)) res.add(t)
+        return res
     }
 
     // ======================================================================================

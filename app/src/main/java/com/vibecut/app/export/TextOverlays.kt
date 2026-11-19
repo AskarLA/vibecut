@@ -33,7 +33,11 @@ import kotlin.math.sin
 private const val BIG = 100000f
 
 /** Готовая раскладка текста слоя: размеры в пикселях кадра. */
-private class TextBlock(val layout: StaticLayout, val paint: TextPaint, val w: Float, val h: Float, val len: Int)
+/**
+ * layout — текст без цветовых выделений (для обводки и тени: иначе выделенное слово обводилось бы своим цветом);
+ * fill — тот же текст с цветом выделенного слова (для заливки). Без выделения это один и тот же объект.
+ */
+private class TextBlock(val layout: StaticLayout, val fill: StaticLayout, val paint: TextPaint, val w: Float, val h: Float, val len: Int)
 
 private fun displayText(l: TextLayer) = if (l.uppercase) l.text.uppercase() else l.text
 
@@ -52,12 +56,20 @@ private fun buildBlock(l: TextLayer, frameW: Int, frameH: Int): TextBlock {
         TextAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
         TextAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
     }
-    val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+    fun layoutOf(t: CharSequence) = StaticLayout.Builder.obtain(t, 0, t.length, paint, width)
         .setAlignment(align)
         .setLineSpacing(0f, l.lineHeight)
         .setIncludePad(false)
         .build()
-    return TextBlock(layout, paint, width.toFloat(), layout.height.toFloat(), text.length)
+    val layout = layoutOf(text)
+    val from = l.accentFrom.coerceIn(0, text.length)
+    val to = l.accentTo.coerceIn(from, text.length)
+    val fill = if (l.accentFrom >= 0 && to > from && l.gradient == null) {
+        layoutOf(android.text.SpannableString(text).apply {
+            setSpan(android.text.style.ForegroundColorSpan(l.accentColor), from, to, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        })
+    } else layout
+    return TextBlock(layout, fill, paint, width.toFloat(), layout.height.toFloat(), text.length)
 }
 
 private fun keyAt(l: TextLayer, timeMs: Long?): Transform =
@@ -123,8 +135,7 @@ internal fun textLayerIsStaticAt(l: TextLayer, timeMs: Long): Boolean {
 }
 
 /** Рисует текст блока; reveal < 1 — только первые символы (печатная машинка). */
-private fun drawRevealed(canvas: Canvas, b: TextBlock, reveal: Float) {
-    val layout = b.layout
+private fun drawRevealed(canvas: Canvas, b: TextBlock, reveal: Float, layout: StaticLayout = b.layout) {
     if (reveal >= 1f) { layout.draw(canvas); return }
     val n = (b.len * reveal).toInt()
     if (n <= 0) return
@@ -238,7 +249,7 @@ private fun drawLayer(canvas: Canvas, width: Int, height: Int, l: TextLayer, tim
         p.color = l.colorArgb
     }
     if (hasStroke) p.clearShadowLayer() else shadowOn()
-    drawRevealed(canvas, b, st.reveal)
+    drawRevealed(canvas, b, st.reveal, b.fill)
 
     canvas.restoreToCount(restore)
 }

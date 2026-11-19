@@ -393,9 +393,9 @@ object Subtitles {
         }
     }
 
-    /** Субтитры → текстовые слои внизу кадра. */
+    /** Субтитры → текстовые слои в стиле шортсов (тот же вид, что у «Лучших моментов»). */
     fun toTextLayers(lines: List<SubLine>, nextId: () -> Long): List<TextLayer> =
         lines.filter { it.text.isNotBlank() }.map {
-            TextLayer(id = nextId(), text = it.text, startMs = it.startMs, endMs = it.endMs, y = 0.32f, size = 0.9f)
+            com.vibecut.app.model.TextLayers.subtitle(nextId(), it.text.trim(), it.startMs, it.endMs)
         }
 }
