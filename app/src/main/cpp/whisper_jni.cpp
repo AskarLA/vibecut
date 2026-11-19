@@ -5,6 +5,7 @@
 #include <vector>
 #include <android/log.h>
 #include "whisper.h"
+#include "ggml-backend.h"
 
 #define TAG "vcwhisper"
 
@@ -31,6 +32,51 @@ struct ProgressCtx {
     jmethodID mid;
 };
 
+/**
+ * Самый быстрый вариант вычислений, который тянет этот процессор. Варианты лежат в APK отдельными .so;
+ * ggml сам проверяет набор команд (ggml_backend_score) и не грузит неподходящий — поэтому идём от
+ * самого быстрого к базовому и берём первый, что загрузился. Возвращает имя загруженного или "".
+ */
+std::string preferred; // для замеров: принудительный вариант (WhisperNative.preferBackend)
+
+std::string load_cpu_backend() {
+    static std::string loaded;
+    static bool done = false;
+    if (done) return loaded;
+    done = true;
+    if (!preferred.empty() && ggml_backend_load(preferred.c_str())) {
+        loaded = preferred;
+        __android_log_print(ANDROID_LOG_INFO, TAG, "CPU backend (forced): %s", preferred.c_str());
+        return loaded;
+    }
+    static const char *variants[] = {
+#if defined(__aarch64__)
+        "libggml-cpu-android_armv8.6_1.so",
+        "libggml-cpu-android_armv8.2_2.so",
+        "libggml-cpu-android_armv8.2_1.so",
+        "libggml-cpu-android_armv8.0_1.so",
+#else
+        "libggml-cpu-sapphirerapids.so",
+        "libggml-cpu-icelake.so",
+        "libggml-cpu-skylakex.so",
+        "libggml-cpu-alderlake.so",
+        "libggml-cpu-haswell.so",
+        "libggml-cpu-sandybridge.so",
+        "libggml-cpu-sse42.so",
+        "libggml-cpu-x64.so",
+#endif
+    };
+    for (const char *v : variants) {
+        if (ggml_backend_load(v)) {
+            loaded = v;
+            __android_log_print(ANDROID_LOG_INFO, TAG, "CPU backend: %s", v);
+            break;
+        }
+    }
+    if (loaded.empty()) __android_log_print(ANDROID_LOG_ERROR, TAG, "no CPU backend loaded");
+    return loaded;
+}
+
 void on_progress(struct whisper_context *, struct whisper_state *, int progress, void *user) {
     auto *p = static_cast<ProgressCtx *>(user);
     if (p->cb && p->mid) p->env->CallVoidMethod(p->cb, p->mid, (jint) progress);
@@ -41,12 +87,27 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_com_vibecut_app_audio_WhisperNative_init(JNIEnv *env, jobject, jstring path) {
+    if (load_cpu_backend().empty()) return 0;
     const char *p = env->GetStringUTFChars(path, nullptr);
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
     whisper_context *ctx = whisper_init_from_file_with_params(p, cp);
     env->ReleaseStringUTFChars(path, p);
     return (jlong) (intptr_t) ctx;
+}
+
+/** Только для замеров: какой вариант грузить вместо самого быстрого. Вызывать до первого init. */
+JNIEXPORT void JNICALL
+Java_com_vibecut_app_audio_WhisperNative_preferBackend(JNIEnv *env, jobject, jstring name) {
+    const char *n = env->GetStringUTFChars(name, nullptr);
+    preferred = n;
+    env->ReleaseStringUTFChars(name, n);
+}
+
+/** Какой вариант вычислений загружен (для «Диагностики» и тестов). */
+JNIEXPORT jstring JNICALL
+Java_com_vibecut_app_audio_WhisperNative_backend(JNIEnv *env, jobject) {
+    return env->NewStringUTF(load_cpu_backend().c_str());
 }
 
 JNIEXPORT void JNICALL
@@ -61,7 +122,7 @@ Java_com_vibecut_app_audio_WhisperNative_free(JNIEnv *, jobject, jlong ptr) {
  */
 JNIEXPORT jobjectArray JNICALL
 Java_com_vibecut_app_audio_WhisperNative_transcribe(JNIEnv *env, jobject, jlong ptr, jfloatArray pcm,
-                                                    jstring lang, jint threads, jobject cb) {
+                                                    jstring lang, jint threads, jint audioCtx, jobject cb) {
     auto *ctx = (whisper_context *) (intptr_t) ptr;
     jclass strCls = env->FindClass("java/lang/String");
     if (!ctx) return nullptr;
@@ -86,6 +147,8 @@ Java_com_vibecut_app_audio_WhisperNative_transcribe(JNIEnv *env, jobject, jlong 
     wp.no_context = true;
     wp.single_segment = false;
     wp.suppress_blank = true;
+    // Кусок короче 30 с: кодировщик считает только нужную часть окна, а не 30 с тишины (0 = всё окно).
+    wp.audio_ctx = audioCtx;
 
     ProgressCtx pc{env, cb, nullptr};
     if (cb) {

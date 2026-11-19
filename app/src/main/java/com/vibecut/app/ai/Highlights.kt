@@ -120,7 +120,9 @@ object Highlights {
         onProgress(0.3f, "Расшифровываю речь…")
         val regionMs = (targetLenMs * 8 / 5).coerceIn(30_000L, 90_000L)
         val regions = if (dur <= regionMs * 6 / 5) listOf(0L until dur)
-        else candidateRegions(rms, ENV_STEP_MS, regionMs, count * 3)
+        // Кандидатов вдвое больше, чем нужно шортсов (было втрое): Whisper — самая долгая часть,
+        // а лучшие по громкости и живости окна почти всегда попадают в первую половину списка.
+        else candidateRegions(rms, ENV_STEP_MS, regionMs, count * 2)
         val clips = regions.map { clip.copy(startMs = it.first, endMs = min(dur, it.last + 1)) }
         val lines = try {
             val starts = Track.starts(clips)

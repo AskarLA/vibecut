@@ -28,7 +28,25 @@ object WhisperNative {
      * Плоский массив по 4 строки на слово: startMs, endMs, noSpeechProb, text.
      * null — ошибка распознавания.
      */
-    external fun transcribe(ptr: Long, pcm: FloatArray, language: String, threads: Int, cb: Progress?): Array<String>?
+    external fun transcribe(ptr: Long, pcm: FloatArray, language: String, threads: Int, audioCtx: Int, cb: Progress?): Array<String>?
+
+    /** Загруженный вариант вычислений под процессор (например libggml-cpu-android_armv8.2_2.so). */
+    external fun backend(): String
+
+    /** Только для замеров: принудительный вариант вычислений; вызывать до первого init. */
+    external fun preferBackend(name: String)
+
+    /**
+     * Размер окна кодировщика для куска pcm: Whisper всегда считает 30 с (1500 позиций), даже если звука 10 с.
+     * Для короткого куска берём долю с запасом — быстрее пропорционально длине. 0 — полное окно.
+     */
+    fun audioCtxFor(samples: Int, rate: Int = 16_000): Int {
+        val sec = samples.toFloat() / rate
+        if (sec >= 28f) return 0
+        // +1 с запаса и кратно 64: на самом краю окна Whisper иначе теряет последние слова.
+        val ctx = ((sec + 1f) / 30f * 1500f).toInt()
+        return ((ctx + 63) / 64 * 64).coerceIn(256, 1500).let { if (it >= 1500) 0 else it }
+    }
 
     external fun free(ptr: Long)
 }
@@ -153,7 +171,7 @@ object Subtitles {
             if (to - from >= RATE) {
                 val ownFrom = if (chunkStart == 0L) 0L else chunkStart + OVERLAP_MS / 2
                 val ownTo = if (last) Long.MAX_VALUE else chunkStart + step + OVERLAP_MS / 2
-                val res = WhisperNative.transcribe(ptr, pcm.copyOfRange(from, to), "ru", threads, null)
+                val res = WhisperNative.transcribe(ptr, pcm.copyOfRange(from, to), "ru", threads, WhisperNative.audioCtxFor(to - from), null)
                     ?: throw IllegalStateException("Ошибка распознавания речи")
                 var k = 0
                 while (k + 3 < res.size) {

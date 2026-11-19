@@ -73,7 +73,8 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild {
             // Release даже для debug: Whisper без оптимизации непригоден.
-            cmake { arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_static") }
+            // c++_shared: библиотек ggml несколько (варианты под процессоры), им нужна одна общая libc++.
+            cmake { arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared") }
         }
     }
 
