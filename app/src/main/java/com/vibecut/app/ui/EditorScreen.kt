@@ -36,6 +36,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Movie
 import com.vibecut.app.model.Layers
 import com.vibecut.app.model.OverlayClip
 import androidx.compose.foundation.layout.requiredSize
@@ -524,6 +525,8 @@ fun EditorScreen(
     // «Чистый монтаж»: итог последнего прогона и всё, что было до него (одна кнопка «Вернуть как было»).
     var cleanResult by remember { mutableStateOf<String?>(null) }
     var cleanBackup by remember { mutableStateOf<CleanBackup?>(null) }
+    // «Вставки»: фраза под плейхедом в момент открытия — из неё подсказываются слова для поиска.
+    var brollPhrase by remember { mutableStateOf<String?>(null) }
     var subsToEnglish by remember { mutableStateOf(false) }
     var subsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -931,6 +934,22 @@ fun EditorScreen(
         }
     }
 
+    /** Вставка из стока: слоем под плейхедом, до 3 с (обычная длина вставки в шортсах), без звука. */
+    fun insertBroll(file: java.io.File) {
+        scope.launch {
+            val uri = android.net.Uri.fromFile(file)
+            val c = withContext(Dispatchers.IO) { Clip.load(context, uri) }
+            if (c == null) { toast = "Не удалось открыть ролик"; return@launch }
+            val l = OverlayClip(uri = uri, sourceMs = c.sourceMs, endMs = minOf(c.sourceMs, 3_000L), atMs = position)
+            val next = Layers.add(overlays, l, position, Track.total(clips.orEmpty()))
+            if (next == null) toast = "Здесь уже ${OverlayClip.MAX_ROWS} слоя — сдвиньте плейхед"
+            else {
+                overlays = next
+                toast = "Вставка добавлена на 3 с — края слоя тянутся на таймлайне"
+            }
+        }
+    }
+
     fun revertCleanCut() {
         val b = cleanBackup ?: return
         commit(b.clips)
@@ -1331,7 +1350,14 @@ fun EditorScreen(
                             // Монтаж
                             0 -> {
                                 Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
-                                Tool(Icons.Rounded.AutoFixHigh, "Чистый монтаж") {
+                                Tool(Icons.Rounded.Movie, "Вставки") {
+                                    if (list.isNotEmpty()) {
+                                        player.pause(); selected = -1; selectedText = null
+                                        brollPhrase = texts.firstOrNull { position >= it.startMs && position < it.endMs }?.text
+                                        animPanel = "broll"
+                                    }
+                                }
+                                Tool(Icons.Rounded.AutoFixHigh, "Чистка") {
                                     if (list.isNotEmpty()) { player.pause(); selected = -1; selectedText = null; animPanel = "clean" }
                                 }
                                 Tool(Icons.Rounded.Crop, "Правка") {
@@ -1520,6 +1546,9 @@ fun EditorScreen(
                             onDone = { closePanel() },
                         )
                     }
+                    animPanel == "broll" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        BrollPanel(phrase = brollPhrase, onInsert = { insertBroll(it) }, onDone = { closePanel() })
+                    }
                     animPanel == "clean" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         CleanCutPanel(
                             busy = aiProgress != null,
@@ -1570,7 +1599,11 @@ fun EditorScreen(
                     }
                     animPanel == "tr" && trCut in 0 until list.lastIndex -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         val i = trCut
+                        // Живые превью: последний кадр уходящего клипа и первый — входящего.
+                        val fa = rememberClipFrame(list[i].uri, (list[i].endMs - 300).coerceAtLeast(list[i].startMs))
+                        val fb = rememberClipFrame(list[i + 1].uri, list[i + 1].startMs + 300)
                         TransitionPanel(
+                            frameA = fa, frameB = fb,
                             current = list[i].transitionOut,
                             maxMs = minOf(list[i].lengthMs, list[i + 1].lengthMs),
                             onChange = { t -> replaceClip(i, list[i].copy(transitionOut = t)) },
@@ -1631,7 +1664,10 @@ fun EditorScreen(
                         )
                     }
                     sel != null && animPanel == "fx" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        // Кадр из середины клипа — на нём плитки показывают, что делает каждый эффект.
+                        val fxFrame = rememberClipFrame(sel.uri, (sel.startMs + sel.endMs) / 2)
                         EffectsPanel(
+                            frame = fxFrame,
                             effects = sel.effects,
                             clipLengthMs = sel.lengthMs,
                             playheadMs = (position - starts[selected]).coerceIn(0L, sel.lengthMs),

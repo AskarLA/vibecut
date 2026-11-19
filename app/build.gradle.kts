@@ -20,6 +20,13 @@ val keystoreProps = Properties().apply {
 }
 val hasUploadKey = keystoreProps.getProperty("storeFile") != null
 
+// Ключ Pexels (вставки из бесплатных стоков) — строка PEXELS_KEY=... в local.properties, вне git.
+// Нет ключа — приложение собирается, а вкладка «Вставки» просит его добавить.
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 // Модели Whisper вшиваются в приложение (assets/whisper/). В git их нет: качаются один раз в build/.
 /**
  * Встроенные ИИ-модели: списки — txt-файлы в папке app/models, строка — «<путь в assets> <размер, байт> <URL>».
@@ -64,6 +71,7 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
+        buildConfigField("String", "PEXELS_KEY", "\"${localProps.getProperty("PEXELS_KEY", "").trim()}\"")
         applicationId = "com.vibecut.app"
         minSdk = 26
         targetSdk = 36

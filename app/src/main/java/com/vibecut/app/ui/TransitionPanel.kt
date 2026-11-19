@@ -1,5 +1,7 @@
 package com.vibecut.app.ui
 
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -70,6 +72,9 @@ fun TransitionPanel(
     onChange: (Transition?) -> Unit,
     onApplyToAll: (Transition?) -> Unit,
     onDone: () -> Unit,
+    /** Кадры уходящего и входящего клипов для живых превью (null — условные картинки). */
+    frameA: ImageBitmap? = null,
+    frameB: ImageBitmap? = null,
 ) {
     val hi = min(Transition.MAX_MS, maxMs).coerceAtLeast(Transition.MIN_MS)
     val canSlide = current != null && hi > Transition.MIN_MS
@@ -95,6 +100,7 @@ fun TransitionPanel(
                         type = type,
                         selected = current?.type == type,
                         clock = clock,
+                        frameA = frameA, frameB = frameB,
                         modifier = Modifier.weight(1f),
                     ) {
                         onChange(type?.let { Transition(it, (current?.durationMs ?: Transition.DEFAULT_MS).coerceIn(Transition.MIN_MS, hi)) })
@@ -147,6 +153,8 @@ private fun TpTile(
     type: TransitionType?,
     selected: Boolean,
     clock: State<Float>,
+    frameA: ImageBitmap?,
+    frameB: ImageBitmap?,
     modifier: Modifier,
     onClick: () -> Unit,
 ) {
@@ -161,7 +169,7 @@ private fun TpTile(
             val h = size.height
             val w = h * 9f / 16f
             val box = Rect(Offset((size.width - w) / 2f, 0f), Size(w, h))
-            tpDrawPreview(box, type, clock.value)
+            tpDrawPreview(box, type, clock.value, frameA, frameB)
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -172,7 +180,9 @@ private fun TpTile(
 }
 
 /** Один кадр цикла: A, переход (уход A, приход B) или B. */
-private fun DrawScope.tpDrawPreview(box: Rect, type: TransitionType?, t: Float) {
+private fun DrawScope.tpDrawPreview(box: Rect, type: TransitionType?, t: Float, a: ImageBitmap?, b: ImageBitmap?) {
+    // Кадры клипов «по краям» стыка: A — уходящий, B — входящий.
+    fun DrawScope.tpDrawClip(box: Rect, isA: Boolean, f: TrFrame) = tpDrawClipImg(box, isA, f, if (isA) a else b)
     when {
         t < TP_A_END -> tpDrawClip(box, true, TrFrame.NONE)
         t >= TP_B_START -> tpDrawClip(box, false, TrFrame.NONE)
@@ -196,7 +206,8 @@ private fun DrawScope.tpDrawPreview(box: Rect, type: TransitionType?, t: Float) 
 }
 
 /** Рисует «клип» с применённым кадром перехода внутри обрезанной рамки 9:16. */
-private fun DrawScope.tpDrawClip(box: Rect, isA: Boolean, f: TrFrame) {
+private fun DrawScope.tpDrawClipImg(box: Rect, isA: Boolean, f: TrFrame, img: ImageBitmap?) {
+    fun DrawScope.tpBody(box: Rect, isA: Boolean, alpha: Float, tint: Color?) = tpBodyImg(box, isA, alpha, tint, img)
     clipRect(box.left, box.top, box.right, box.bottom) {
         withTransform({
             translate(f.move.x * box.width, f.move.y * box.height)
@@ -252,7 +263,12 @@ private fun DrawScope.tpDrawClip(box: Rect, isA: Boolean, f: TrFrame) {
 }
 
 /** Тело «клипа»: градиент и простые фигуры, чтобы было видно движение. tint — только силуэт фигур. */
-private fun DrawScope.tpBody(box: Rect, isA: Boolean, alpha: Float, tint: Color?) {
+private fun DrawScope.tpBodyImg(box: Rect, isA: Boolean, alpha: Float, tint: Color?, img: ImageBitmap?) {
+    // Есть кадр клипа — показываем его (с цветным оттенком для RGB-сдвига), иначе условную картинку.
+    if (img != null) {
+        drawFrameCover(img, box, alpha, tint, if (tint != null) BlendMode.Plus else BlendMode.SrcOver)
+        return
+    }
     val c1 = if (isA) Color(0xFFB6FF3C) else Color(0xFF7C5CFF)
     val c2 = if (isA) Color(0xFF3C8F2A) else Color(0xFFFF5C8A)
     if (tint == null) {

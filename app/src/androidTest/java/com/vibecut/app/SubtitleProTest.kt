@@ -95,6 +95,14 @@ class SubtitleProTest {
     }
 
     @Test
+    fun brollKeywordsSkipServiceWords() {
+        val k = com.vibecut.app.ai.Broll.keywords("Я просто постоянно сидел в телефоне, понимаешь?")
+        assertTrue("нет «телефоне»: $k", "телефоне" in k)
+        assertTrue("служебное слово попало в поиск: $k", "просто" !in k)
+        assertTrue(k.size <= 2)
+    }
+
+    @Test
     fun queryWinsOverLiveliness() {
         val step = 50L
         val env = FloatArray(120_000 / 50) { 0.3f }

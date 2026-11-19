@@ -1,0 +1,215 @@
+package com.vibecut.app.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import com.vibecut.app.model.FxType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Живые превью для плиток эффектов и переходов: настоящий кадр из клипа пользователя и анимация,
+ * которая условно показывает, что делает эффект. Это иллюстрация, а не сам эффект: в видео он считается
+ * шейдером (FxEffects), здесь — простыми слоями Compose, чтобы десяток плиток не грузил телефон.
+ */
+private object PreviewFrames {
+    private const val W = 180
+    private const val H = 320
+    private val cache = LruCache<String, ImageBitmap>(16)
+
+    fun cached(uri: Uri, ms: Long): ImageBitmap? = cache.get("$uri#${ms / 500}")
+
+    suspend fun load(context: Context, uri: Uri, ms: Long): ImageBitmap? = withContext(Dispatchers.IO) {
+        cached(uri, ms)?.let { return@withContext it }
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(context.applicationContext, uri)
+            val bmp = if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, W, H)
+            else r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            bmp?.asImageBitmap()?.also { cache.put("$uri#${ms / 500}", it) }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    /** Запасная картинка, если кадра нет: градиент и круг — движение видно и так. */
+    val fallback: ImageBitmap by lazy {
+        val b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(b)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        p.shader = android.graphics.LinearGradient(0f, 0f, W.toFloat(), H.toFloat(), 0xFF3C8F2A.toInt(), 0xFF7C5CFF.toInt(), android.graphics.Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, W.toFloat(), H.toFloat(), p)
+        p.shader = null
+        p.color = 0xFFF4F5F0.toInt()
+        c.drawCircle(W / 2f, H * 0.42f, W * 0.24f, p)
+        c.drawRect(W * 0.12f, H * 0.78f, W * 0.88f, H * 0.84f, p)
+        b.asImageBitmap()
+    }
+}
+
+/** Кадр клипа для превью (null, пока грузится). */
+@Composable
+fun rememberClipFrame(uri: Uri?, srcMs: Long): ImageBitmap? {
+    val context = LocalContext.current
+    val v by produceState(uri?.let { PreviewFrames.cached(it, srcMs) }, uri, srcMs / 500) {
+        if (uri != null && value == null) value = PreviewFrames.load(context, uri, srcMs)
+    }
+    return v
+}
+
+/** Рисует кадр в box «с обрезкой по краям» (как вписывание в 9:16 без полей). */
+fun DrawScope.drawFrameCover(img: ImageBitmap, box: Rect, alpha: Float = 1f, tint: Color? = null, blend: BlendMode = BlendMode.SrcOver) {
+    val iw = img.width.toFloat()
+    val ih = img.height.toFloat()
+    val k = maxOf(box.width / iw, box.height / ih)
+    val sw = (box.width / k).coerceAtMost(iw)
+    val sh = (box.height / k).coerceAtMost(ih)
+    drawImage(
+        img,
+        srcOffset = IntOffset(((iw - sw) / 2).roundToInt(), ((ih - sh) / 2).roundToInt()),
+        srcSize = IntSize(sw.roundToInt().coerceAtLeast(1), sh.roundToInt().coerceAtLeast(1)),
+        dstOffset = IntOffset(box.left.roundToInt(), box.top.roundToInt()),
+        dstSize = IntSize(box.width.roundToInt().coerceAtLeast(1), box.height.roundToInt().coerceAtLeast(1)),
+        alpha = alpha,
+        colorFilter = tint?.let { ColorFilter.tint(it, BlendMode.Modulate) },
+        blendMode = blend,
+    )
+}
+
+/** Холст 9:16 с анимированным примером эффекта. clock — 0..1 по кругу. */
+@Composable
+fun FxPreviewCanvas(type: FxType, frame: ImageBitmap?, clock: State<Float>, modifier: Modifier = Modifier) {
+    val img = frame ?: PreviewFrames.fallback
+    val ovalPath = remember { Path() }
+    Canvas(modifier) {
+        // Кадр на всю плитку (с обрезкой по краям): узкая полоса 9:16 в широкой плитке смотрелась мелко.
+        val h = size.height
+        val w = size.width
+        val box = Rect(Offset.Zero, size)
+        val t = clock.value
+        val wave = (sin(2 * PI * t).toFloat() + 1f) / 2f // 0..1..0
+        clipRect(box.left, box.top, box.right, box.bottom) {
+            // «Человек» в центре кадра — для эффектов с маской и глубиной.
+            val person = Rect(box.left + w * 0.2f, box.top + h * 0.18f, box.right - w * 0.2f, box.bottom - h * 0.05f)
+            ovalPath.reset(); ovalPath.addOval(person)
+            when (type) {
+                FxType.MOTION_BLUR -> {
+                    val dx = sin(2 * PI * t).toFloat() * w * 0.14f
+                    for (k in 4 downTo 1) translate(dx - dx * 0.35f * k, 0f) { drawFrameCover(img, box, 0.22f) }
+                    translate(dx, 0f) { drawFrameCover(img, box) }
+                }
+                FxType.ZOOM_BLUR -> {
+                    val s = 1f + 0.12f * wave
+                    for (k in 3 downTo 1) scale(s * (1f + 0.05f * k * wave), box.center) { drawFrameCover(img, box, 0.25f) }
+                    scale(s, box.center) { drawFrameCover(img, box, 0.85f) }
+                }
+                FxType.BLUR -> softBlur(img, box, w * 0.05f * wave)
+                FxType.GLOW -> {
+                    drawFrameCover(img, box)
+                    scale(1.04f, box.center) { drawFrameCover(img, box, 0.45f * wave, blend = BlendMode.Plus) }
+                    scale(1.1f, box.center) { drawFrameCover(img, box, 0.25f * wave, blend = BlendMode.Plus) }
+                }
+                FxType.RGB_SPLIT -> {
+                    val d = w * 0.06f * wave
+                    drawFrameCover(img, box)
+                    translate(-d, 0f) { drawFrameCover(img, box, 0.55f, Color(0xFFFF2A2A), BlendMode.Plus) }
+                    translate(d, 0f) { drawFrameCover(img, box, 0.55f, Color(0xFF2A6BFF), BlendMode.Plus) }
+                }
+                FxType.FLASH -> {
+                    drawFrameCover(img, box)
+                    // Вспышка — резкий пик и быстрое затухание раз в цикл.
+                    val f = exp(-((t * 4f) % 1f) * 6f)
+                    drawRect(Color.White.copy(alpha = f.coerceIn(0f, 1f)), box.topLeft, box.size)
+                }
+                FxType.GRAIN -> {
+                    drawFrameCover(img, box)
+                    var seed = (t * 24).toInt() * 7919 + 13
+                    repeat(260) {
+                        seed = seed * 1103515245 + 12345
+                        val x = box.left + abs(seed % 1000) / 1000f * w
+                        seed = seed * 1103515245 + 12345
+                        val y = box.top + abs(seed % 1000) / 1000f * h
+                        drawRect(if (seed and 1 == 0) Color.White.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.35f), Offset(x, y), Size(1.6f, 1.6f))
+                    }
+                }
+                FxType.SMOOTH_SLOWMO -> {
+                    // Медленное плавное движение со шлейфом дорисованных кадров.
+                    val dx = (t * 2f - 1f) * w * 0.18f
+                    for (k in 3 downTo 1) translate(dx - k * w * 0.02f, 0f) { drawFrameCover(img, box, 0.2f) }
+                    translate(dx, 0f) { drawFrameCover(img, box) }
+                }
+                FxType.BG_BLUR -> {
+                    softBlur(img, box, w * 0.05f)
+                    clipPath(ovalPath) { drawFrameCover(img, box) }
+                }
+                FxType.BG_REMOVE -> {
+                    val cell = w / 8f
+                    for (i in 0..8) for (j in 0..16) {
+                        drawRect(if ((i + j) % 2 == 0) Color(0xFF3A3C40) else Color(0xFF26282B), Offset(box.left + i * cell, box.top + j * cell), Size(cell, cell))
+                    }
+                    clipPath(ovalPath) { drawFrameCover(img, box) }
+                }
+                FxType.PERSON_OUTLINE -> {
+                    drawFrameCover(img, box)
+                    drawOval(VC.Lime.copy(alpha = 0.35f + 0.5f * wave), person.topLeft, person.size, style = Stroke(w * (0.02f + 0.03f * wave)))
+                }
+                FxType.DEPTH_3D -> {
+                    // Фон наезжает медленнее, «человек» — быстрее: объём, как при движении камеры.
+                    scale(1f + 0.06f * t, box.center) { drawFrameCover(img, box) }
+                    scale(1f + 0.16f * t, box.center) { clipPath(ovalPath) { drawFrameCover(img, box) } }
+                }
+                FxType.DEPTH_BLUR -> {
+                    softBlur(img, box, w * 0.045f)
+                    // Резкость на среднем плане, плавно «переезжает» сверху вниз.
+                    val band = h * 0.34f
+                    val top = box.top + (h - band) * wave
+                    clipRect(box.left, top, box.right, top + band) { drawFrameCover(img, box) }
+                }
+            }
+        }
+    }
+}
+
+/** Условное размытие: кадр и его копии со сдвигом во все стороны. */
+private fun DrawScope.softBlur(img: ImageBitmap, box: Rect, d: Float) {
+    drawFrameCover(img, box, if (d < 0.5f) 1f else 0.35f)
+    if (d < 0.5f) return
+    for ((dx, dy) in listOf(-d to 0f, d to 0f, 0f to -d, 0f to d, -d to -d, d to d, -d to d, d to -d)) {
+        translate(dx, dy) { drawFrameCover(img, box, 0.14f) }
+    }
+}

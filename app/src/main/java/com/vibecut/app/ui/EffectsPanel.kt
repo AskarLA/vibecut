@@ -1,5 +1,12 @@
 package com.vibecut.app.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,6 +72,8 @@ fun EffectsPanel(
     onChange: (List<ClipEffect>) -> Unit,
     onSeek: (clipMs: Long) -> Unit,
     onDone: () -> Unit,
+    /** Кадр клипа для живых превью на плитках (null — условная картинка). */
+    frame: ImageBitmap? = null,
 ) {
     // id эффекта в режиме правки; null — список.
     var editId by remember { mutableStateOf<Long?>(null) }
@@ -79,7 +88,7 @@ fun EffectsPanel(
 
         if (editing == null) {
             EfList(
-                effects = effects, shakeName = shakeName, onOpenShake = onOpenShake,
+                effects = effects, shakeName = shakeName, onOpenShake = onOpenShake, frame = frame,
                 onToggle = { e -> onChange(effects.map { if (it.id == e.id) it.copy(enabled = !it.enabled) else it }) },
                 onEdit = { editId = it.id },
                 onAdd = { type ->
@@ -103,6 +112,7 @@ fun EffectsPanel(
 @Composable
 private fun EfList(
     effects: List<ClipEffect>,
+    frame: ImageBitmap?,
     shakeName: String?,
     onOpenShake: () -> Unit,
     onToggle: (ClipEffect) -> Unit,
@@ -143,6 +153,10 @@ private fun EfList(
     }
 
     VcSectionTitle("Добавить эффект", Modifier.padding(top = 4.dp))
+    // Одни часы на все плитки: каждая показывает, что делает эффект, на кадре этого клипа.
+    val clock = rememberInfiniteTransition(label = "fxClock").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart), label = "fxClockValue",
+    )
     FxType.entries.chunked(2).forEach { row ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             row.forEach { t ->
@@ -151,6 +165,7 @@ private fun EfList(
                         .clickable { onAdd(t) }.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    FxPreviewCanvas(t, frame, clock, Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(8.dp)))
                     Text(t.title, color = VC.Fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text(t.hint, color = VC.Mute, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2)
                 }
