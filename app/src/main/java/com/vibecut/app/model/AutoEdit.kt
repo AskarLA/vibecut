@@ -30,18 +30,16 @@ object AutoEdit {
     suspend fun motionProfile(context: Context, clip: Clip, stepMs: Long = PROFILE_STEP_MS): FloatArray =
         withContext(Dispatchers.IO) {
             val n = ((clip.sourceLengthMs + stepMs - 1) / stepMs).toInt().coerceAtLeast(1)
-            val r = MediaMetadataRetriever()
             try {
-                r.setDataSource(context, clip.uri)
                 // На длинных видео кадр каждые 250 мс — это тысячи миниатюр и минуты ожидания.
                 // Берём не больше ~400 точек, а значения между ними заполняем ближайшей.
                 val every = ((n + MAX_SAMPLES - 1) / MAX_SAMPLES).coerceAtLeast(1)
                 val m = (n + every - 1) / every
-                val frames = ArrayList<IntArray?>(m + 1)
-                for (j in 0..m) {
-                    ensureActive()
-                    val t = (clip.startMs + j.toLong() * every * stepMs).coerceAtMost(clip.endMs - 1)
-                    frames.add(thumbPixels(r, t))
+                val times = LongArray(m + 1) { j -> (clip.startMs + j.toLong() * every * stepMs).coerceAtMost(clip.endMs - 1) }
+                val frames = arrayOfNulls<IntArray>(m + 1)
+                // Ключевые кадры одним декодером — без нового декодера на каждую миниатюру.
+                com.vibecut.app.ai.VideoFrames.readSync(context, clip.uri, times, SIDE, SIDE) { j, bmp ->
+                    frames[j] = bmp?.let { gray(it) }
                 }
                 val sampled = FloatArray(m) { j -> diff(frames[j], frames[j + 1]) }
                 val raw = FloatArray(n) { i -> sampled[(i / every).coerceAtMost(m - 1)] }
@@ -51,24 +49,18 @@ object AutoEdit {
                 throw e   // «Отмена» должна останавливать анализ, а не подменять его средним значением
             } catch (e: Exception) {
                 FloatArray(n) { 0.5f }
-            } finally {
-                r.release()
             }
         }
 
-    private fun thumbPixels(r: MediaMetadataRetriever, ms: Long): IntArray? {
-        val us = ms * 1000L
-        val bmp = (if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, SIDE, SIDE)
-        else r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { Bitmap.createScaledBitmap(it, SIDE, SIDE, true) })
-            ?: return null
+    private fun gray(bmp: Bitmap): IntArray {
         val px = IntArray(bmp.width * bmp.height)
         bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-        bmp.recycle()
         return IntArray(px.size) { i ->
             val c = px[i]
             ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10
         }
     }
+
 
     private fun diff(a: IntArray?, b: IntArray?): Float {
         if (a == null || b == null || a.size != b.size) return 0f

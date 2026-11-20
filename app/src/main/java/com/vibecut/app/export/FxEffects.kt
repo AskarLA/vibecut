@@ -16,6 +16,8 @@ import com.vibecut.app.model.FxType
 import com.vibecut.app.model.Transform
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.pow
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -101,6 +103,46 @@ uniform float uAmount;
 uniform float uAmount;
 uniform float uCell;
 uniform float uSeed;
+#elif MODE == 7
+uniform float uAmp;
+uniform float uFreq;
+uniform float uPhase;
+uniform vec2 uDir;
+uniform float uAspect;
+#elif MODE == 8
+uniform float uAmount;
+uniform float uScale;
+uniform float uTime;
+uniform float uAspect;
+#elif MODE == 9
+uniform float uK;
+uniform float uAspect;
+#elif MODE == 10
+uniform float uSeg;
+uniform float uRot;
+uniform float uAspect;
+#elif MODE == 11
+uniform float uAxis;
+#elif MODE == 12
+uniform vec2 uOff;
+uniform float uScale;
+uniform vec2 uRgb;
+#elif MODE == 13
+uniform vec2 uRadius;
+uniform float uAmount;
+uniform float uThreshold;
+uniform vec3 uTint;
+#elif MODE == 14
+uniform vec2 uCenter;
+uniform float uLen;
+uniform float uAmount;
+#elif MODE == 15
+uniform sampler2D uH1;
+uniform sampler2D uH2;
+uniform sampler2D uH3;
+uniform float uW1;
+uniform float uW2;
+uniform float uW3;
 #endif
 
 #if MODE == 0
@@ -110,6 +152,17 @@ ${FlowEstimator.DECODE_GLSL}
 // Выборка с зажимом к краю кадра.
 vec4 tap(vec2 p) { return texture2D(uTexSampler, clamp(p, 0.0, 1.0)); }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+#if MODE == 8
+// Плавный шум по сетке (value noise), две октавы: «жидкое» смещение без резких скачков.
+float vnoise1(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash(i), b = hash(i + vec2(1.0, 0.0)), c2 = hash(i + vec2(0.0, 1.0)), d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c2, d, f.x), f.y);
+}
+float vnoise(vec2 p) { return 0.65 * vnoise1(p) + 0.35 * vnoise1(p * 2.3 + 7.1); }
+#endif
 
 void main() {
   vec4 c = tap(vUv);
@@ -175,6 +228,73 @@ void main() {
   vec2 cell = floor(gl_FragCoord.xy / uCell);
   float n = hash(cell + vec2(uSeed * 17.0, uSeed * 31.0)) - 0.5;
   c.rgb = clamp(c.rgb + n * uAmount, 0.0, 1.0);
+#elif MODE == 7
+  // Волна: смещение поперёк направления uDir, синус по положению вдоль него (единицы — высота кадра).
+  float s = dot(vec2(vUv.x * uAspect, vUv.y), uDir);
+  vec2 n = vec2(-uDir.y, uDir.x);
+  c = tap(vUv + n * vec2(1.0 / uAspect, 1.0) * uAmp * sin(s * uFreq + uPhase));
+#elif MODE == 8
+  vec2 p = vec2(vUv.x * uAspect, vUv.y) / uScale;
+  vec2 d = vec2(vnoise(p + vec2(uTime, 0.0)), vnoise(p + vec2(5.2, 1.3 - uTime))) - 0.5;
+  c = tap(vUv + d * vec2(1.0 / uAspect, 1.0) * uAmount);
+#elif MODE == 9
+  // Рыбий глаз: центр увеличен (uK > 0) или сжат (uK < 0), края кадра на месте — без чёрных полей.
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  float r2 = clamp(dot(p, p) / (0.25 * (uAspect * uAspect + 1.0)), 0.0, 1.0);
+  vec2 q = p * (1.0 - uK * 0.5 * (1.0 - r2));
+  c = tap(q / vec2(uAspect, 1.0) + 0.5);
+#elif MODE == 10
+  // Калейдоскоп: угол складывается в сектор и отражается — получается узор из uSeg лучей.
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  float seg = 6.2831853 / uSeg;
+  float a = mod(atan(p.y, p.x) + uRot, seg);
+  a = min(a, seg - a);
+  vec2 q = vec2(cos(a), sin(a)) * length(p);
+  c = tap(q / vec2(uAspect, 1.0) + 0.5);
+#elif MODE == 11
+  vec2 q = vUv;
+  if (uAxis < 0.5 || uAxis > 1.5) q.x = q.x > 0.5 ? 1.0 - q.x : q.x;
+  if (uAxis > 0.5) q.y = q.y < 0.5 ? 1.0 - q.y : q.y;
+  c = tap(q);
+#elif MODE == 12
+  // Дёрганье: сдвиг и зум кадра рывком плюс разъезд красного и синего.
+  vec2 q = (vUv - 0.5) / uScale + 0.5 + uOff;
+  c = tap(q);
+  c.r = tap(q + uRgb).r;
+  c.b = tap(q - uRgb).b;
+#elif MODE == 13
+  // Глубокое свечение: яркое размывается в двух масштабах (ближний ореол + дальний), с цветом, экранно.
+  vec3 acc = vec3(0.0);
+  float ws = 0.0;
+  for (int i = 0; i < 24; i++) {
+    float r = sqrt((float(i) + 0.5) / 24.0);
+    float t = float(i) * 2.3999632;
+    vec2 o = vec2(cos(t), sin(t)) * r;
+    float w = exp(-2.0 * r * r);
+    vec3 s1 = tap(vUv + o * uRadius * 0.3).rgb;
+    vec3 s2 = tap(vUv + o * uRadius).rgb;
+    float l1 = dot(s1, vec3(0.2126, 0.7152, 0.0722));
+    float l2 = dot(s2, vec3(0.2126, 0.7152, 0.0722));
+    acc += s1 * clamp((l1 - uThreshold) / max(1.0 - uThreshold, 0.001), 0.0, 1.0) * w;
+    acc += s2 * clamp((l2 - uThreshold) / max(1.0 - uThreshold, 0.001), 0.0, 1.0) * w * 0.7;
+    ws += w * 1.7;
+  }
+  vec3 g = clamp(acc / ws * uAmount * uTint, 0.0, 1.0);
+  c.rgb = 1.0 - (1.0 - c.rgb) * (1.0 - g);
+#elif MODE == 14
+  // Лучи: точка собирает яркость всех точек между собой и центром — свет расходится от центра.
+  vec2 dir = uCenter - vUv;
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 32; i++) {
+    float k = float(i) / 32.0;
+    vec3 s = tap(vUv + dir * k * uLen).rgb;
+    float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
+    acc += s * smoothstep(0.5, 1.0, l) * (1.0 - k);
+  }
+  c.rgb = clamp(c.rgb + acc / 16.0 * uAmount, 0.0, 1.0);
+#elif MODE == 15
+  // Эхо: текущий кадр и до трёх прошлых с убывающими весами.
+  c = (c + texture2D(uH1, vUv) * uW1 + texture2D(uH2, vUv) * uW2 + texture2D(uH3, vUv) * uW3) / (1.0 + uW1 + uW2 + uW3);
 #endif
   gl_FragColor = c;
 }
@@ -188,6 +308,17 @@ private fun modeOf(t: FxType): Int = when (t) {
     FxType.RGB_SPLIT -> 4
     FxType.FLASH -> 5
     FxType.GRAIN -> 6
+    FxType.WAVE_WARP -> 7
+    FxType.TURBULENT -> 8
+    FxType.FISHEYE -> 9
+    FxType.KALEIDA -> 10
+    FxType.MIRROR -> 11
+    FxType.TWITCH -> 12
+    FxType.DEEP_GLOW -> 13
+    FxType.LIGHT_RAYS -> 14
+    FxType.STROBE -> 5 // та же заливка белым, что у вспышки, — включается по частоте
+    FxType.ECHO -> 15
+    FxType.POSTERIZE_TIME -> 16 // своей ветки нет: рисуется копией удержанного кадра
     // Эти виды рисуют свои программы (PersonEffect, DepthEffect, SmoothSlowMo), не FxEffects.
     FxType.SMOOTH_SLOWMO, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR ->
         throw IllegalArgumentException("$t — не шейдер FxEffects")
@@ -271,6 +402,14 @@ private class FxProgram(
     private var flowTex = 0
     private var flowAmt = 0f
 
+    // Эхо: до трёх прошлых входных кадров (новые — в начале списка); пары [текстура, FBO].
+    private val history = ArrayList<IntArray>()
+    private var historyCount = 0
+    private var historyTimeUs = Long.MIN_VALUE
+    // Дёрганость: удержанный кадр и номер «ступеньки» времени, к которой он относится.
+    private var hold: IntArray? = null
+    private var holdSlot = Long.MIN_VALUE
+
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth.coerceAtLeast(1)
         height = inputHeight.coerceAtLeast(1)
@@ -289,6 +428,9 @@ private class FxProgram(
                 GLES20.glViewport(savedVp[0], savedVp[1], savedVp[2], savedVp[3])
             }
             val frame = resolve(presentationTimeUs)
+            if (type == FxType.POSTERIZE_TIME) { drawPosterize(frame, inputTexId, presentationTimeUs) { restoreTarget() }; return }
+            // Эхо: после перемотки или паузы прошлые кадры уже не «прошлые» — начинаем шлейф заново.
+            if (type == FxType.ECHO && (presentationTimeUs <= historyTimeUs || presentationTimeUs - historyTimeUs > 150_000L)) historyCount = 0
             flowAmt = 0f
             val active = frame != null && setUniforms(frame, presentationTimeUs, inputTexId)
             restoreTarget()
@@ -307,9 +449,79 @@ private class FxProgram(
                 savePrev(inputTexId, presentationTimeUs)
                 restoreTarget()
             }
+            if (type == FxType.ECHO && frame != null) {
+                pushHistory(inputTexId, presentationTimeUs)
+                restoreTarget()
+            }
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e, presentationTimeUs)
         }
+    }
+
+    /** Своя текстура размера кадра с FBO: [текстура, FBO]. */
+    private fun newTarget(): IntArray {
+        val t = IntArray(1)
+        val f = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glGenFramebuffers(1, f, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, f[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, t[0], 0)
+        return intArrayOf(t[0], f[0], width, height)
+    }
+
+    private fun deleteTarget(t: IntArray) {
+        GLES20.glDeleteTextures(1, intArrayOf(t[0]), 0)
+        GLES20.glDeleteFramebuffers(1, intArrayOf(t[1]), 0)
+    }
+
+    /** Рисует текстуру src в FBO цели целиком. */
+    private fun copyInto(target: IntArray, src: Int) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target[1])
+        GLES20.glViewport(0, 0, width, height)
+        copy.use()
+        copy.setSamplerTexIdUniform("uTexSampler", src, 0)
+        copy.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+        copy.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GlUtil.checkGlError()
+    }
+
+    /** Эхо: текущий входной кадр становится первым в истории, самый старый вытесняется. */
+    private fun pushHistory(inputTexId: Int, us: Long) {
+        if (history.any { it[2] != width || it[3] != height }) { history.forEach { deleteTarget(it) }; history.clear(); historyCount = 0 }
+        val slot = if (history.size < 3) newTarget().also { history.add(0, it) }
+        else history.removeAt(history.size - 1).also { history.add(0, it) }
+        copyInto(slot, inputTexId)
+        historyCount = (historyCount + 1).coerceAtMost(history.size)
+        historyTimeUs = us
+    }
+
+    /**
+     * Дёрганость: кадр обновляется только на новой «ступеньке» времени (fps ступенек в секунду),
+     * между ними показывается удержанный кадр — видео идёт рывками.
+     */
+    private fun drawPosterize(frame: FxFrame?, inputTexId: Int, us: Long, restoreTarget: () -> Unit) {
+        val fps = frame?.values?.get("fps") ?: 0f
+        var src = inputTexId
+        if (frame != null && fps > 0f) {
+            val h = hold?.takeIf { it[2] == width && it[3] == height } ?: newTarget().also { t -> hold?.let { deleteTarget(it) }; hold = t; holdSlot = Long.MIN_VALUE }
+            val slot = floor(us / 1_000_000.0 * fps).toLong()
+            if (slot != holdSlot) { copyInto(h, inputTexId); holdSlot = slot }
+            src = h[0]
+            restoreTarget()
+        }
+        copy.use()
+        copy.setSamplerTexIdUniform("uTexSampler", src, 0)
+        copy.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+        copy.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GlUtil.checkGlError()
     }
 
     /** Копирует входной кадр в собственную текстуру для следующего кадра. */
@@ -367,8 +579,8 @@ private class FxProgram(
                 ) {
                     val est = flowEstimator ?: FlowEstimator().also { flowEstimator = it }
                     flowTex = est.estimate(prevTex, texId, width, height)
-                    // Выдержка 180 %: половина межкадрового сдвига при amount = 100.
-                    flowAmt = v("flow") / 100f * v("amount") / 100f * 0.5f
+                    // Выдержка 360°: при силе 100 % смаз на весь межкадровый сдвиг — как в эдитах (180° смотрелось слабо).
+                    flowAmt = v("flow") / 100f * v("amount") / 100f
                     useFlow = true
                 }
                 if (!analytic && !useFlow) return false
@@ -420,6 +632,91 @@ private class FxProgram(
                 // Шум меняется каждый кадр; seed ограничен, чтобы не терять точность float.
                 fx.setFloatUniform("uSeed", ((us / 1000L) % 997L).toFloat() / 997f)
             }
+            FxType.WAVE_WARP -> {
+                if (v("amount") <= 0f) return false
+                val ang = Math.toRadians(v("angle").toDouble())
+                fx.use()
+                fx.setFloatUniform("uAmp", v("amount") / 100f * 0.04f)
+                // Длина волны 30 % = 0,15 высоты кадра.
+                fx.setFloatUniform("uFreq", (2.0 * PI / (v("length") / 100f * 0.5f).coerceAtLeast(0.02f)).toFloat())
+                fx.setFloatUniform("uPhase", ((us / 1_000_000.0) * v("speed") / 100.0 * 4.0 * PI % (2.0 * PI * 1000.0)).toFloat())
+                fx.setFloatsUniform("uDir", floatArrayOf(cos(ang).toFloat(), sin(ang).toFloat()))
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.TURBULENT -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", v("amount") / 100f * 0.08f)
+                fx.setFloatUniform("uScale", (v("size") / 100f * 0.5f).coerceAtLeast(0.02f))
+                fx.setFloatUniform("uTime", ((us / 1_000_000.0) * v("speed") / 100.0 * 1.5 % 1000.0).toFloat())
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.FISHEYE -> {
+                if (v("amount") == 0f) return false
+                fx.use()
+                fx.setFloatUniform("uK", (v("amount") / 100f).coerceIn(-1f, 1f))
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.KALEIDA -> {
+                fx.use()
+                fx.setFloatUniform("uSeg", Math.round(v("segments")).coerceIn(2, 16).toFloat())
+                fx.setFloatUniform("uRot", Math.toRadians(v("rotation").toDouble()).toFloat())
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.MIRROR -> {
+                fx.use()
+                fx.setFloatUniform("uAxis", Math.round(v("axis")).coerceIn(0, 2).toFloat())
+            }
+            FxType.TWITCH -> {
+                val a = v("amount") / 100f
+                if (a <= 0f) return false
+                // Ступенька времени: рывок держится 1/rate секунды; примерно треть ступенек — без рывка.
+                val slot = floor(us / 1_000_000.0 * v("rate").coerceAtLeast(1f)).toLong()
+                fun rnd(k: Int): Float { val x = sin((slot * 12.9898 + k * 78.233)) * 43758.5453; return (x - floor(x)).toFloat() }
+                if (rnd(0) < 0.35f) return false
+                fx.use()
+                fx.setFloatsUniform("uOff", floatArrayOf((rnd(1) - 0.5f) * 0.08f * a, (rnd(2) - 0.5f) * 0.08f * a))
+                fx.setFloatUniform("uScale", 1f + rnd(3) * 0.25f * a)
+                fx.setFloatsUniform("uRgb", floatArrayOf((rnd(4) - 0.5f) * 0.04f * a * v("rgb") / 100f, 0f))
+            }
+            FxType.DEEP_GLOW -> {
+                if (v("amount") <= 0f) return false
+                val c = android.graphics.Color.HSVToColor(floatArrayOf(v("hue"), 1f, 1f))
+                val t = (v("tint") / 100f).coerceIn(0f, 1f)
+                fun ch(x: Int) = 1f - t + t * (x / 255f)
+                fx.use()
+                fx.setFloatsUniform("uRadius", toUv(v("radius") / 100f * 0.25f))
+                fx.setFloatUniform("uAmount", v("amount") / 100f * 1.5f)
+                fx.setFloatUniform("uThreshold", (v("threshold") / 100f).coerceIn(0f, 0.99f))
+                fx.setFloatsUniform("uTint", floatArrayOf(ch(android.graphics.Color.red(c)), ch(android.graphics.Color.green(c)), ch(android.graphics.Color.blue(c))))
+            }
+            FxType.LIGHT_RAYS -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                // Y в ползунке — сверху вниз, в текстуре — снизу вверх.
+                fx.setFloatsUniform("uCenter", floatArrayOf(v("x") / 100f, 1f - v("y") / 100f))
+                fx.setFloatUniform("uLen", v("length") / 100f * 0.8f)
+                fx.setFloatUniform("uAmount", v("amount") / 100f)
+            }
+            FxType.STROBE -> {
+                val rate = v("rate").coerceAtLeast(0.1f)
+                val phase = (us / 1_000_000.0 * rate) % 1.0
+                if (v("amount") <= 0f || phase >= 0.35) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+            }
+            FxType.ECHO -> {
+                val d = (v("amount") / 100f).coerceIn(0f, 0.95f)
+                val n = minOf(historyCount, Math.round(v("echoes")).coerceIn(1, 3))
+                if (d <= 0f || n == 0) return false
+                fx.use()
+                for (k in 0 until 3) {
+                    val has = k < n
+                    fx.setSamplerTexIdUniform("uH${k + 1}", if (has) history[k][0] else texId, k + 1)
+                    fx.setFloatUniform("uW${k + 1}", if (has) d.pow(k + 1) else 0f)
+                }
+            }
+            FxType.POSTERIZE_TIME -> return false
             FxType.SMOOTH_SLOWMO, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR -> return false
         }
         fx.setSamplerTexIdUniform("uTexSampler", texId, 0)
@@ -438,6 +735,10 @@ private class FxProgram(
                 GLES20.glDeleteFramebuffers(1, intArrayOf(prevFbo), 0)
                 prevTex = 0
             }
+            history.forEach { deleteTarget(it) }
+            history.clear()
+            hold?.let { deleteTarget(it) }
+            hold = null
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e)
         }

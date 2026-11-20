@@ -159,6 +159,133 @@ object VideoFrames {
         }
     }
 
+    /**
+     * Только ключевые кадры — ближайшие к моментам timesMs (как OPTION_CLOSEST_SYNC), но одним декодером на всё видео.
+     * Для обзора длинного видео (смены сцен, динамичность): MediaMetadataRetriever на каждый кадр создаёт новый
+     * декодер, здесь он один, а между кадрами только сбрасывается (flush). Ключевой кадр декодируется сам по себе,
+     * перемотка дешёвая. Кадр, совпавший с прошлым, отдаётся повторно без декодирования.
+     * onFrame(i, bmp): bmp живёт только внутри вызова; null — кадра нет. При ошибке декодера — старый путь.
+     */
+    suspend fun readSync(
+        context: Context, uri: Uri, timesMs: LongArray, w: Int, h: Int,
+        onFrame: suspend (Int, Bitmap?) -> Unit,
+    ) {
+        if (timesMs.isEmpty()) return
+        var next = 0
+        var fallbackFrom = -1
+        val ex = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            ex.setDataSource(context, uri, null)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: error("нет видеодорожки")
+            ex.selectTrack(track)
+            val fmt = ex.getTrackFormat(track)
+            val rotation = if (fmt.containsKey("rotation-degrees")) fmt.getInteger("rotation-degrees") else rotationOf(context, uri)
+            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            val c = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
+            codec = c
+            c.configure(fmt, null, null, 0)
+            c.start()
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val px = IntArray(w * h)
+            var map: SampleMap? = null
+            var lastSyncUs = Long.MIN_VALUE
+            var lastOk = false
+            var started = false
+            val info = MediaCodec.BufferInfo()
+            while (next < timesMs.size) {
+                currentCoroutineContext().ensureActive()
+                ex.seekTo(timesMs[next] * 1000, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                val syncUs = ex.sampleTime
+                if (syncUs < 0) { deliver(onFrame, next++, null); continue }
+                if (syncUs == lastSyncUs) { deliver(onFrame, next++, if (lastOk) bmp else null); continue }
+                // Сброс только после первого кадра: слишком ранний flush заставил бы заново слать настройки кодека (csd).
+                if (started) c.flush()
+                started = true
+                // Один ключевой кадр и сразу «конец потока»: декодер отдаёт его, не дожидаясь следующих кадров.
+                var queued = false
+                var eosQueued = false
+                var got = false
+                var spins = 0
+                while (!got) {
+                    currentCoroutineContext().ensureActive()
+                    if (!eosQueued) {
+                        val inIdx = c.dequeueInputBuffer(10_000)
+                        if (inIdx >= 0) {
+                            if (!queued) {
+                                val sz = ex.readSampleData(c.getInputBuffer(inIdx)!!, 0)
+                                if (sz < 0) { c.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); eosQueued = true }
+                                else { c.queueInputBuffer(inIdx, 0, sz, syncUs, 0); queued = true }
+                            } else {
+                                c.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                eosQueued = true
+                            }
+                        }
+                    }
+                    val outIdx = c.dequeueOutputBuffer(info, 10_000)
+                    if (outIdx >= 0) {
+                        val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        if (info.size > 0) {
+                            val img = c.getOutputImage(outIdx)
+                            if (img == null || img.format != ImageFormat.YUV_420_888) {
+                                img?.close(); c.releaseOutputBuffer(outIdx, false)
+                                error("декодер отдаёт не YUV 4:2:0")
+                            }
+                            try {
+                                val m = map?.takeIf { it.matches(img) } ?: SampleMap(img, rotation, w, h).also { map = it }
+                                m.convert(img, px)
+                            } finally {
+                                img.close()
+                            }
+                            bmp.setPixels(px, 0, w, 0, 0, w, h)
+                            got = true
+                        }
+                        c.releaseOutputBuffer(outIdx, false)
+                        if (eos) break
+                    } else if (++spins > 300) break // ~3 с без кадра: этот ключевой кадр пропускаем
+                }
+                lastSyncUs = syncUs
+                lastOk = got
+                deliver(onFrame, next++, if (got) bmp else null)
+            }
+            bmp.recycle()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: CallerError) {
+            throw e.cause!!
+        } catch (e: Exception) {
+            Diagnostics.log(TAG, "Ключевые кадры через MediaMetadataRetriever: ${e.message}", e)
+            fallbackFrom = next
+        } finally {
+            codec?.let { runCatching { it.stop() }; runCatching { it.release() } }
+            ex.release()
+        }
+        // Декодер не подошёл — остаток кадров старым путём.
+        if (fallbackFrom >= 0) syncFallback(context, uri, timesMs, fallbackFrom, w, h, onFrame)
+    }
+
+    private suspend fun syncFallback(
+        context: Context, uri: Uri, timesMs: LongArray, from: Int, w: Int, h: Int,
+        onFrame: suspend (Int, Bitmap?) -> Unit,
+    ) {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(context, uri)
+            for (i in from until timesMs.size) {
+                currentCoroutineContext().ensureActive()
+                val raw = if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(timesMs[i] * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, w, h)
+                else r.getFrameAtTime(timesMs[i] * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val f = raw?.let { if (it.width != w || it.height != h) Bitmap.createScaledBitmap(it, w, h, true).also { s -> if (s !== it) it.recycle() } else it }
+                onFrame(i, f)
+                f?.recycle()
+            }
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
     /** Ошибка в обработке кадра (нейросеть) — не повод переключаться на запасной декодер, её пробрасываем как есть. */
     private class CallerError(cause: Exception) : Exception(cause)
 

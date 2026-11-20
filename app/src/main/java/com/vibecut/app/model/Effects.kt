@@ -17,13 +17,51 @@ data class FxSpec(val id: String, val title: String, val min: Float, val max: Fl
  */
 enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) {
     MOTION_BLUR(
-        "Смаз движения", "Как RSMB: смазывает кадр при тряске, зуме и движении ключей",
+        "Смаз движения", "Как RSMB: смазывает движение — тряску, зум, ключи и то, что движется в кадре",
         listOf(
             FxSpec("amount", "Сила", 0f, 200f, 100f, "%"),
             FxSpec("quality", "Качество", 4f, 32f, 16f),
             // Смаз того, что движется в самом видео (по оптическому потоку), а не только тряски и ключей.
             FxSpec("flow", "Движение в кадре", 0f, 100f, 100f, "%"),
         )
+    ),
+    // ---- Искажения в духе AE (свои шейдеры): до размытий и свечения, чтобы те ложились на искажённый кадр ----
+    TWITCH(
+        "Дёрганье", "Как Twitch: кадр рывками прыгает, зумится и разъезжается по цветам",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 50f, "%"),
+            FxSpec("rate", "Частота", 1f, 30f, 12f, " в с"),
+            FxSpec("rgb", "Цветной сдвиг", 0f, 100f, 50f, "%"),
+        )
+    ),
+    WAVE_WARP(
+        "Волна", "Как Wave Warp: кадр идёт волнами",
+        listOf(
+            FxSpec("amount", "Высота волны", 0f, 100f, 30f, "%"),
+            FxSpec("length", "Длина волны", 5f, 100f, 30f, "%"),
+            FxSpec("speed", "Скорость", 0f, 100f, 30f, "%"),
+            FxSpec("angle", "Направление", 0f, 360f, 0f, "°"),
+        )
+    ),
+    TURBULENT(
+        "Турбулентность", "Как Turbulent Displace: кадр плывёт и дрожит, как жидкость",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 35f, "%"),
+            FxSpec("size", "Размер", 5f, 100f, 35f, "%"),
+            FxSpec("speed", "Скорость", 0f, 100f, 40f, "%"),
+        )
+    ),
+    FISHEYE(
+        "Рыбий глаз", "Как Optics Compensation: выпуклость (плюс) или вогнутость (минус)",
+        listOf(FxSpec("amount", "Сила", -100f, 100f, 50f, "%"))
+    ),
+    KALEIDA(
+        "Калейдоскоп", "Как CC Kaleida: кадр складывается в узор",
+        listOf(FxSpec("segments", "Лучей", 2f, 16f, 6f), FxSpec("rotation", "Поворот", 0f, 360f, 0f, "°"))
+    ),
+    MIRROR(
+        "Зеркало", "Отражение половины кадра: 0 — слева направо, 1 — сверху вниз, 2 — обе",
+        listOf(FxSpec("axis", "Ось", 0f, 2f, 0f))
     ),
     ZOOM_BLUR(
         "Радиальное размытие", "Смаз от центра к краям — для ударов и переходов",
@@ -41,6 +79,25 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             FxSpec("threshold", "Порог", 0f, 100f, 60f, "%"),
         )
     ),
+    DEEP_GLOW(
+        "Глубокое свечение", "Как Deep Glow: сочное свечение в несколько слоёв с цветом",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 300f, 120f, "%"),
+            FxSpec("radius", "Радиус", 1f, 100f, 50f),
+            FxSpec("threshold", "Порог", 0f, 100f, 55f, "%"),
+            FxSpec("hue", "Цвет", 0f, 360f, 0f, "°"),
+            FxSpec("tint", "Насыщенность цвета", 0f, 100f, 0f, "%"),
+        )
+    ),
+    LIGHT_RAYS(
+        "Лучи света", "Как CC Light Rays: яркое светит лучами из точки",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 200f, 100f, "%"),
+            FxSpec("length", "Длина лучей", 1f, 100f, 40f, "%"),
+            FxSpec("x", "Центр X", 0f, 100f, 50f, "%"),
+            FxSpec("y", "Центр Y", 0f, 100f, 35f, "%"),
+        )
+    ),
     RGB_SPLIT(
         "RGB-сдвиг", "Каналы цвета разъезжаются — глитч",
         listOf(FxSpec("amount", "Сила", 0f, 100f, 30f), FxSpec("angle", "Угол", 0f, 360f, 0f, "°"))
@@ -49,12 +106,24 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
         "Вспышка", "Кадр заливается белым — ставьте ключи на бит",
         listOf(FxSpec("amount", "Сила", 0f, 100f, 80f, "%"))
     ),
+    STROBE(
+        "Стробоскоп", "Кадр мигает белым с заданной частотой",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 70f, "%"), FxSpec("rate", "Частота", 1f, 20f, 8f, " в с"))
+    ),
+    ECHO(
+        "Эхо", "Как Echo: за движением тянется шлейф из прошлых кадров",
+        listOf(FxSpec("amount", "Сила шлейфа", 0f, 100f, 60f, "%"), FxSpec("echoes", "Повторов", 1f, 4f, 3f))
+    ),
+    POSTERIZE_TIME(
+        "Дёрганость", "Как Posterize Time: видео идёт рывками, с меньшим числом кадров",
+        listOf(FxSpec("fps", "Кадров в секунду", 2f, 24f, 8f))
+    ),
     GRAIN(
         "Зерно", "Плёночное зерно",
         listOf(FxSpec("amount", "Сила", 0f, 100f, 35f, "%"), FxSpec("size", "Размер", 1f, 4f, 1.5f))
     ),
     SMOOTH_SLOWMO(
-        "Плавное замедление", "Как Twixtor: при замедлении дорисовывает промежуточные кадры (в экспорте)",
+        "Плавное замедление", "Как Twixtor: замедляет клип и дорисовывает промежуточные кадры",
         listOf(FxSpec("blend", "Плавность", 0f, 100f, 100f, "%"), FxSpec("ai", "Нейросеть RIFE", 0f, 1f, 1f))
     ),
 

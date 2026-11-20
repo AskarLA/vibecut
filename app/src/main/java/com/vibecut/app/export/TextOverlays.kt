@@ -146,7 +146,8 @@ private fun applyAnim(a: TextAnim, p: Float, s: AnimState) {
 internal fun textLayerIsStaticAt(l: TextLayer, timeMs: Long): Boolean {
     val local = timeMs - l.startMs
     val dur = l.endMs - l.startMs
-    return l.keyframes.isEmpty() && l.karaoke == KaraokeMode.NONE &&
+    // Караоке здесь «статично»: меняется только на границе слов — это учитывает ключ кадра (номер звучащего слова).
+    return l.keyframes.isEmpty() &&
         (l.animIn == TextAnim.NONE || local >= l.animInMs) &&
         (l.animOut == TextAnim.NONE || dur - local >= l.animOutMs)
 }
@@ -309,6 +310,11 @@ private class TextFrameOverlay(
 ) : BitmapOverlay() {
     private var cached: Bitmap? = null
     private var cachedKey: String? = null
+    // Два холста по очереди: новый кадр текста рисуется в свободный, без выделения 8 МБ памяти на каждый кадр.
+    // Чередование нужно потому, что BitmapOverlay перезагружает текстуру только при смене ссылки на Bitmap;
+    // прошлый холст к этому моменту уже загружен в текстуру, его можно перерисовывать.
+    private val buffers = arrayOfNulls<Bitmap>(2)
+    private var current = 0
 
     // Настройки по умолчанию (OverlaySettings): scale = (1,1), оба якоря = (0,0), поворот 0,
     // альфа 1. Оверлей w×h на кадре w×h при scale 1 занимает весь кадр — отдельные настройки не нужны.
@@ -318,11 +324,15 @@ private class TextFrameOverlay(
         val visible = TextLayers.visibleAt(layers, t)
         // Пока ничего не движется — кадр общий; иначе перерисовываем каждые ~33 мс.
         val dynamic = visible.any { !textLayerIsStaticAt(it, t) }
-        val key = visible.joinToString(",") { it.id.toString() } + if (dynamic) "@${t / 33}" else ""
+        // Караоке: кадр меняется, только когда загорается следующее слово.
+        val words = visible.filter { it.karaoke != KaraokeMode.NONE }.joinToString(",") { "${it.id}:${TextLayers.activeWord(it, t)}" }
+        val key = visible.joinToString(",") { it.id.toString() } + "|$words" + if (dynamic) "@${t / 33}" else ""
         val old = cached
         if (old != null && key == cachedKey) return old
-        // Нужен НОВЫЙ экземпляр: BitmapOverlay перезагружает текстуру только при смене ссылки.
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val next = 1 - current
+        val bmp = buffers[next] ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { buffers[next] = it }
+        bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+        current = next
         drawTextLayers(Canvas(bmp), w, h, visible, t)
         cached = bmp
         cachedKey = key

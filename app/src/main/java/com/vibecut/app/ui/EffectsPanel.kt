@@ -74,6 +74,9 @@ fun EffectsPanel(
     onDone: () -> Unit,
     /** Кадр клипа для живых превью на плитках (null — условная картинка). */
     frame: ImageBitmap? = null,
+    /** Скорость клипа для «Плавного замедления»: подпись («0.5×», null — обычная) и смена скорости. */
+    speedLabel: String? = null,
+    onSlowTo: (Float?) -> Unit = {},
 ) {
     // id эффекта в режиме правки; null — список.
     var editId by remember { mutableStateOf<Long?>(null) }
@@ -100,6 +103,7 @@ fun EffectsPanel(
         } else {
             EfEdit(
                 effect = editing, clipLengthMs = clipLengthMs, playheadMs = playheadMs,
+                speedLabel = speedLabel, onSlowTo = onSlowTo,
                 onBack = { editId = null },
                 onUpdate = { ne -> onChange(effects.map { if (it.id == ne.id) ne else it }) },
                 onDelete = { onChange(effects.filter { it.id != editing.id }); editId = null },
@@ -180,6 +184,8 @@ private fun EfEdit(
     effect: ClipEffect,
     clipLengthMs: Long,
     playheadMs: Long,
+    speedLabel: String?,
+    onSlowTo: (Float?) -> Unit,
     onBack: () -> Unit,
     onUpdate: (ClipEffect) -> Unit,
     onDelete: () -> Unit,
@@ -193,6 +199,21 @@ private fun EfEdit(
     Column {
         Text(effect.type.title, color = VC.Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         VcHint(effect.type.hint)
+    }
+    // Что нужно, чтобы эффект было видно: без этого кажется, что он «не работает».
+    when (effect.type) {
+        FxType.SMOOTH_SLOWMO -> {
+            Text("Скорость клипа: ${speedLabel ?: "обычная (1×)"}", color = VC.Fg, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0.5f to "0.5×", 0.33f to "0.33×", 0.25f to "0.25×", 0.1f to "0.1×").forEach { (v, l) ->
+                    VcChip(l, speedLabel?.replace(',', '.') == l) { onSlowTo(v) }
+                }
+            }
+            VcHint("Кадры дорисовываются, когда клип замедлен, — сразу в готовом видео. В превью клип просто идёт медленнее.")
+        }
+        FxType.MOTION_BLUR -> VcHint("Смаз видно при воспроизведении и в готовом видео: он смазывает движение — тряску, зум, ключи и то, что движется в кадре. На паузе и на неподвижной картинке смазывать нечего.")
+        FxType.ECHO, FxType.POSTERIZE_TIME -> VcHint("Эффект во времени: видно при воспроизведении и в готовом видео.")
+        else -> Unit
     }
 
     effect.type.specs.forEach { spec ->

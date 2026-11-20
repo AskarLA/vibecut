@@ -1681,7 +1681,17 @@ fun EditorScreen(
                             playheadMs = (position - starts[selected]).coerceIn(0L, sel.lengthMs),
                             shakeName = sel.shake?.takeUnless { it.isOff }?.name,
                             onOpenShake = { shakeFromFx = true; animPanel = "shake" },
-                            onChange = { fx -> replaceClip(selected, sel.copy(effects = fx)) },
+                            speedLabel = sel.speed?.name,
+                            onSlowTo = { v -> replaceClip(selected, sel.copy(speed = v?.let { SpeedCurve.constant(it) })) },
+                            onChange = { fx ->
+                                // «Плавное замедление» на клипе обычной скорости ничего бы не делало — сразу замедляем до 0.5×.
+                                val addedSlowmo = fx.any { it.type == FxType.SMOOTH_SLOWMO && it.enabled } &&
+                                    sel.effects.none { it.type == FxType.SMOOTH_SLOWMO && it.enabled }
+                                if (addedSlowmo && sel.speed == null) {
+                                    replaceClip(selected, sel.copy(effects = fx, speed = SpeedCurve.constant(0.5f)))
+                                    toast = "Клип замедлен до 0.5× — плавность дорисуется в готовом видео"
+                                } else replaceClip(selected, sel.copy(effects = fx))
+                            },
                             onSeek = { ms -> player.pause(); seekGlobal(starts[selected] + ms) },
                             onDone = { closePanel() }
                         )

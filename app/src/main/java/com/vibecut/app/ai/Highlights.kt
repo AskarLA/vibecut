@@ -918,43 +918,33 @@ object Highlights {
         context: Context, uri: Uri, fromMs: Long, toMs: Long, stepMs: Long, onProgress: (Float) -> Unit,
     ): Scene {
         val n = ((toMs - fromMs) / stepMs).toInt().coerceAtLeast(1)
-        val r = MediaMetadataRetriever()
-        try {
-            r.setDataSource(context, uri)
-            val diffs = FloatArray(n)
-            var prev: IntArray? = null
-            for (i in 0..n) {
-                currentCoroutineContext().ensureActive()
-                val px = thumbPixels(r, min(fromMs + i * stepMs, toMs - 1).coerceAtLeast(0L))
-                if (i > 0) diffs[i - 1] = diffOf(prev, px)
-                if (px != null) prev = px
-                if (i % 20 == 0) onProgress(i.toFloat() / n)
-            }
-            val mean = diffs.average().toFloat()
-            val thr = max(0.22f, mean * 3f)
-            val cuts = diffs.indices.filter { diffs[it] > thr }.map { fromMs + it * stepMs + stepMs / 2 }
-            onProgress(1f)
-            return Scene(stepMs, diffs, cuts)
-        } finally {
-            r.release()
+        val diffs = FloatArray(n)
+        var prev: IntArray? = null
+        val times = LongArray(n + 1) { i -> min(fromMs + i * stepMs, toMs - 1).coerceAtLeast(0L) }
+        // Ключевые кадры одним декодером (VideoFrames.readSync) — во много раз быстрее, чем по кадру через retriever.
+        VideoFrames.readSync(context, uri, times, THUMB_SIDE, THUMB_SIDE) { i, bmp ->
+            val px = bmp?.let { grayPixels(it) }
+            if (i > 0) diffs[i - 1] = diffOf(prev, px)
+            if (px != null) prev = px
+            if (i % 20 == 0) onProgress(i.toFloat() / n)
         }
+        val mean = diffs.average().toFloat()
+        val thr = max(0.22f, mean * 3f)
+        val cuts = diffs.indices.filter { diffs[it] > thr }.map { fromMs + it * stepMs + stepMs / 2 }
+        onProgress(1f)
+        return Scene(stepMs, diffs, cuts)
     }
 
-    private fun thumbPixels(r: MediaMetadataRetriever, ms: Long): IntArray? {
-        val bmp = try {
-            if (Build.VERSION.SDK_INT >= 27)
-                r.getScaledFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB_SIDE, THUMB_SIDE)
-            else r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?.let { Bitmap.createScaledBitmap(it, THUMB_SIDE, THUMB_SIDE, true) }
-        } catch (e: Exception) { null } ?: return null
+    /** Яркость пикселей миниатюры (0..255) — по ней сравниваются соседние кадры. */
+    private fun grayPixels(bmp: Bitmap): IntArray {
         val px = IntArray(bmp.width * bmp.height)
         bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-        bmp.recycle()
         return IntArray(px.size) { i ->
             val c = px[i]
             ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10
         }
     }
+
 
     private fun diffOf(a: IntArray?, b: IntArray?): Float {
         if (a == null || b == null || a.size != b.size) return 0f

@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -192,6 +193,86 @@ fun FxPreviewCanvas(type: FxType, frame: ImageBitmap?, clock: State<Float>, modi
                     // Фон наезжает медленнее, «человек» — быстрее: объём, как при движении камеры.
                     scale(1f + 0.06f * t, box.center) { drawFrameCover(img, box) }
                     scale(1f + 0.16f * t, box.center) { clipPath(ovalPath) { drawFrameCover(img, box) } }
+                }
+                FxType.TWITCH -> {
+                    // Рывок держится 1/8 с: сдвиг, зум и разъезд цветов.
+                    val slot = (t * 16).toInt()
+                    val r = ((slot * 7919 + 13) % 97) / 97f
+                    if (slot % 3 == 0) drawFrameCover(img, box)
+                    else {
+                        val dx = (r - 0.5f) * w * 0.12f
+                        scale(1f + r * 0.2f, box.center) {
+                            translate(dx, (0.5f - r) * h * 0.05f) {
+                                drawFrameCover(img, box)
+                                translate(w * 0.03f, 0f) { drawFrameCover(img, box, 0.5f, Color(0xFFFF2A2A), BlendMode.Plus) }
+                                translate(-w * 0.03f, 0f) { drawFrameCover(img, box, 0.5f, Color(0xFF2A6BFF), BlendMode.Plus) }
+                            }
+                        }
+                    }
+                }
+                FxType.WAVE_WARP -> {
+                    // Полосы кадра сдвигаются по синусу — видно, как идёт волна.
+                    val bands = 14
+                    for (i in 0 until bands) {
+                        val top = box.top + h * i / bands
+                        val dx = sin(2 * PI * (i / 5.0 + t)).toFloat() * w * 0.05f
+                        clipRect(box.left, top, box.right, top + h / bands + 1f) { translate(dx, 0f) { drawFrameCover(img, box) } }
+                    }
+                }
+                FxType.TURBULENT -> {
+                    val bands = 18
+                    for (i in 0 until bands) {
+                        val top = box.top + h * i / bands
+                        val dx = (sin(2 * PI * (i * 0.37 + t * 1.3)) * 0.6 + sin(2 * PI * (i * 0.13 - t))).toFloat() * w * 0.03f
+                        clipRect(box.left, top, box.right, top + h / bands + 1f) { translate(dx, 0f) { drawFrameCover(img, box) } }
+                    }
+                }
+                FxType.FISHEYE -> {
+                    // Выпуклость: центр крупнее краёв.
+                    drawFrameCover(img, box)
+                    val oval = Rect(box.center.x - w * 0.36f, box.center.y - h * 0.3f, box.center.x + w * 0.36f, box.center.y + h * 0.3f)
+                    ovalPath.reset(); ovalPath.addOval(oval)
+                    clipPath(ovalPath) { scale(1.15f + 0.15f * wave, box.center) { drawFrameCover(img, box) } }
+                }
+                FxType.KALEIDA -> {
+                    // Четыре отражённые четверти — узор, медленно вращается.
+                    rotate(t * 90f, box.center) {
+                        for (sx in listOf(1f, -1f)) for (sy in listOf(1f, -1f)) {
+                            clipRect(
+                                if (sx > 0) box.left else box.center.x, if (sy > 0) box.top else box.center.y,
+                                if (sx > 0) box.center.x else box.right, if (sy > 0) box.center.y else box.bottom,
+                            ) { scale(sx, sy, box.center) { drawFrameCover(img, box) } }
+                        }
+                    }
+                }
+                FxType.MIRROR -> {
+                    clipRect(box.left, box.top, box.center.x, box.bottom) { drawFrameCover(img, box) }
+                    clipRect(box.center.x, box.top, box.right, box.bottom) { scale(-1f, 1f, box.center) { drawFrameCover(img, box) } }
+                }
+                FxType.DEEP_GLOW -> {
+                    drawFrameCover(img, box)
+                    scale(1.03f, box.center) { drawFrameCover(img, box, 0.5f * wave + 0.2f, Color(0xFFFFC27A), BlendMode.Plus) }
+                    scale(1.12f, box.center) { drawFrameCover(img, box, 0.35f * wave + 0.1f, Color(0xFFFF8A3A), BlendMode.Plus) }
+                    scale(1.3f, box.center) { drawFrameCover(img, box, 0.2f * wave, Color(0xFFFF5C3A), BlendMode.Plus) }
+                }
+                FxType.LIGHT_RAYS -> {
+                    drawFrameCover(img, box)
+                    val c = Offset(box.center.x, box.top + h * 0.35f)
+                    for (k in 1..5) scale(1f + 0.06f * k * (0.5f + wave), c) { drawFrameCover(img, box, 0.12f, Color(0xFFFFF2B0), BlendMode.Plus) }
+                }
+                FxType.STROBE -> {
+                    drawFrameCover(img, box)
+                    if ((t * 6f) % 1f < 0.35f) drawRect(Color.White.copy(alpha = 0.8f), box.topLeft, box.size)
+                }
+                FxType.ECHO -> {
+                    val dx = sin(2 * PI * t).toFloat() * w * 0.16f
+                    for (k in 3 downTo 1) translate(dx - k * w * 0.06f * kotlin.math.cos(2 * PI * t).toFloat(), 0f) { drawFrameCover(img, box, 0.25f) }
+                    translate(dx, 0f) { drawFrameCover(img, box) }
+                }
+                FxType.POSTERIZE_TIME -> {
+                    // Движение ступеньками: 6 положений за цикл вместо плавного хода.
+                    val step = (t * 6f).toInt() / 6f
+                    translate((step * 2f - 1f) * w * 0.15f, 0f) { drawFrameCover(img, box) }
                 }
                 FxType.DEPTH_BLUR -> {
                     softBlur(img, box, w * 0.045f)
