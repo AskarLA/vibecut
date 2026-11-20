@@ -70,10 +70,11 @@ fun HomeScreen(
             .padding(horizontal = 16.dp)
     ) {
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(VC.Lime),
-                contentAlignment = Alignment.Center
-            ) { Icon(Icons.Rounded.PlayArrow, "VibeCut", tint = VC.Ink, modifier = Modifier.size(22.dp)) }
+            // Знак VibeCut — тот же, что на иконке и заставке.
+            androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(com.vibecut.app.R.drawable.logo_mark), "VibeCut",
+                Modifier.size(34.dp),
+            )
             Spacer(Modifier.width(9.dp))
             Text("Vibe", color = VC.Fg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
             Text("Cut", color = VC.Lime, fontSize = 23.sp, fontWeight = FontWeight.Bold)

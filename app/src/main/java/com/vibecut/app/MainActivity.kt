@@ -61,6 +61,7 @@ import com.vibecut.app.ui.EditorScreen
 import com.vibecut.app.ui.HomeScreen
 import com.vibecut.app.ui.PaywallScreen
 import com.vibecut.app.ui.VC
+import com.vibecut.app.ui.IntroSplash
 import com.vibecut.app.ui.VibeCutTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
                 var refresh by remember { mutableIntStateOf(0) }
                 var busy by remember { mutableStateOf(false) }
                 var showPro by rememberSaveable { mutableStateOf(false) }
+                var showIntro by rememberSaveable { mutableStateOf(savedInstanceState == null) }
                 // Вкладки главного экрана и шаблон, для которого выбираются видео и музыка.
                 var tab by rememberSaveable { mutableStateOf(HomeTab.HOME) }
                 // Долгая работа (шаблон): что делаем и доля; задача — чтобы её можно было отменить.
@@ -306,6 +308,8 @@ class MainActivity : ComponentActivity() {
                             onDebugTogglePro = if (BuildConfig.DEBUG) ({ billing.debugSetPro(!isPro) }) else null,
                         )
                     }
+                    // Заставка с логотипом — только при холодном запуске, не после поворота экрана.
+                    if (showIntro) IntroSplash { showIntro = false }
                 }
 
             }

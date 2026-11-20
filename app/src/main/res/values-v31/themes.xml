@@ -3,6 +3,7 @@
     <style name="Theme.VibeCut" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0E0F0C</item>
         <item name="android:windowSplashScreenBackground">#0E0F0C</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">#B6FF3C</item>
+        <!-- Первый кадр заставки — кнопка ▶; молнию «дорисовывает» IntroSplash уже в приложении. -->
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_triangle</item>
     </style>
 </resources>
