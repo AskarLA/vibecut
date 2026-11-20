@@ -22,20 +22,24 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** Значения эффекта для одного кадра. motionFrom/motionTo — положение кадра (Transform клипа) мгновение назад и сейчас, только для MOTION_BLUR. */
-class FxFrame(val values: Map<String, Float>, val motionFrom: Transform? = null, val motionTo: Transform? = null)
+class FxFrame(
+    val values: Map<String, Float>, val motionFrom: Transform? = null, val motionTo: Transform? = null,
+    /** Пропорция кадра проекта (ширина/высота): смаз движения переводит Transform в пиксели по ней. */
+    val frameAspect: Float = 9f / 16f,
+)
 
 /**
  * FxFrame эффекта e клипа c в момент clipMs (выходное время от начала клипа).
  * Для смаза движения выдержка = amount% от одного кадра 30 fps: положение «мгновение назад» берём из тех же ключей и тряски.
  */
-fun fxFrameAt(e: ClipEffect, c: Clip, clipMs: Long, clipStartMs: Long, beatsMs: List<Long>): FxFrame? {
+fun fxFrameAt(e: ClipEffect, c: Clip, clipMs: Long, clipStartMs: Long, beatsMs: List<Long>, frameAspect: Float = 9f / 16f): FxFrame? {
     if (!e.enabled) return null
     val v = e.valuesAt(clipMs)
     if (e.type != FxType.MOTION_BLUR) return FxFrame(v)
     val shutterMs = (v["amount"] ?: 0f) / 100f * 33f
     val to = c.transformAt(clipMs.coerceAtLeast(0L), clipStartMs, beatsMs)
     val from = c.transformAt((clipMs - shutterMs.toLong()).coerceAtLeast(0L), clipStartMs, beatsMs)
-    return FxFrame(v, from, to)
+    return FxFrame(v, from, to, frameAspect)
 }
 
 /**
@@ -136,6 +140,11 @@ uniform vec3 uTint;
 uniform vec2 uCenter;
 uniform float uLen;
 uniform float uAmount;
+#elif MODE == 17
+uniform vec2 uOff;
+uniform float uRot;
+uniform float uScale;
+uniform float uAspect;
 #elif MODE == 15
 uniform sampler2D uH1;
 uniform sampler2D uH2;
@@ -292,6 +301,12 @@ void main() {
     acc += s * smoothstep(0.5, 1.0, l) * (1.0 - k);
   }
   c.rgb = clamp(c.rgb + acc / 16.0 * uAmount, 0.0, 1.0);
+#elif MODE == 17
+  // Тряска: кадр сдвигается и поворачивается вокруг центра, чуть увеличен, чтобы края не показывались.
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  float cs = cos(uRot), sn = sin(uRot);
+  p = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) / uScale;
+  c = tap(p / vec2(uAspect, 1.0) + 0.5 + uOff);
 #elif MODE == 15
   // Эхо: текущий кадр и до трёх прошлых с убывающими весами.
   c = (c + texture2D(uH1, vUv) * uW1 + texture2D(uH2, vUv) * uW2 + texture2D(uH3, vUv) * uW3) / (1.0 + uW1 + uW2 + uW3);
@@ -302,6 +317,7 @@ void main() {
 
 private fun modeOf(t: FxType): Int = when (t) {
     FxType.MOTION_BLUR -> 0
+    FxType.SHAKE -> 17
     FxType.ZOOM_BLUR -> 1
     FxType.BLUR -> 2
     FxType.GLOW -> 3
@@ -326,7 +342,6 @@ private fun modeOf(t: FxType): Int = when (t) {
 
 // ---------- Матрицы для смаза движения (3x3 аффинные, построчно) ----------
 
-private const val FRAME_ASPECT = 9.0 / 16.0
 
 private fun mul(a: DoubleArray, b: DoubleArray): DoubleArray {
     val r = DoubleArray(9)
@@ -353,12 +368,12 @@ private fun invAffine(m: DoubleArray): DoubleArray {
  * Матрица кадра Transform в единицах, пропорциональных пикселям кадра 9:16 (x*aspect, y; y вверх).
  * Те же знаки, что в transformEffect: масштаб, поворот на -rotation, сдвиг (2x*aspect, -2y).
  */
-private fun frameMatrix(t: Transform): DoubleArray {
+private fun frameMatrix(t: Transform, fa: Double): DoubleArray {
     val phi = -t.rotation * PI / 180.0
     val cs = cos(phi) * t.scale
     val sn = sin(phi) * t.scale
     return doubleArrayOf(
-        cs, -sn, 2.0 * t.x * FRAME_ASPECT,
+        cs, -sn, 2.0 * t.x * fa,
         sn, cs, -2.0 * t.y,
         0.0, 0.0, 1.0,
     )
@@ -368,15 +383,15 @@ private fun frameMatrix(t: Transform): DoubleArray {
  * A = C^-1 * Mto^-1 * Mfrom * C в текстурных координатах: куда точка q «была» мгновение назад.
  * C переводит текстуру в единицы кадра с учётом вписывания видео в 9:16.
  */
-private fun blurMatrix(from: Transform, to: Transform, inputAspect: Double): DoubleArray {
-    val sx = min(1.0, inputAspect / FRAME_ASPECT)
-    val sy = min(1.0, FRAME_ASPECT / inputAspect)
+private fun blurMatrix(from: Transform, to: Transform, inputAspect: Double, fa: Double): DoubleArray {
+    val sx = min(1.0, inputAspect / fa)
+    val sy = min(1.0, fa / inputAspect)
     val c = doubleArrayOf(
-        2.0 * sx * FRAME_ASPECT, 0.0, -sx * FRAME_ASPECT,
+        2.0 * sx * fa, 0.0, -sx * fa,
         0.0, 2.0 * sy, -sy,
         0.0, 0.0, 1.0,
     )
-    return mul(invAffine(c), mul(invAffine(frameMatrix(to)), mul(frameMatrix(from), c)))
+    return mul(invAffine(c), mul(invAffine(frameMatrix(to, fa)), mul(frameMatrix(from, fa), c)))
 }
 
 // ---------- Программа ----------
@@ -584,7 +599,7 @@ private class FxProgram(
                     useFlow = true
                 }
                 if (!analytic && !useFlow) return false
-                val a = if (analytic) blurMatrix(from!!, to!!, width.toDouble() / height)
+                val a = if (analytic) blurMatrix(from!!, to!!, width.toDouble() / height, f.frameAspect.toDouble())
                 else doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
                 fx.use()
                 fx.setFloatUniform("uFlowAmt", if (useFlow) flowAmt else 0f)
@@ -631,6 +646,18 @@ private class FxProgram(
                 fx.setFloatUniform("uCell", (v("size") * height / 1080f).coerceAtLeast(1f))
                 // Шум меняется каждый кадр; seed ограничен, чтобы не терять точность float.
                 fx.setFloatUniform("uSeed", ((us / 1000L) % 997L).toFloat() / 997f)
+            }
+            FxType.SHAKE -> {
+                val a = v("amount") / 100f
+                if (a <= 0f) return false
+                // Плавный шум из трёх синусов с «нецелыми» частотами — без повторяющегося рисунка.
+                val t = us / 1_000_000.0 * v("speed").coerceAtLeast(0.5f)
+                fun n(seed: Double) = ((sin(t * 2.1 + seed) + sin(t * 3.7 + seed * 1.7) * 0.6 + sin(t * 6.3 + seed * 2.9) * 0.3) / 1.9).toFloat()
+                fx.use()
+                fx.setFloatsUniform("uOff", floatArrayOf(n(1.3) * 0.05f * a, n(7.1) * 0.05f * a))
+                fx.setFloatUniform("uRot", n(4.4) * 0.12f * a * v("rotation") / 100f)
+                fx.setFloatUniform("uScale", 1f + 0.12f * a * v("zoom") / 100f)
+                fx.setFloatUniform("uAspect", aspect)
             }
             FxType.WAVE_WARP -> {
                 if (v("amount") <= 0f) return false

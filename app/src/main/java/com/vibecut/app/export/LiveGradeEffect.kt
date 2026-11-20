@@ -111,7 +111,9 @@ private class LiveGradeProgram(
             val useLut = g.cube != null && lutSize > 0
             program.use()
             program.setSamplerTexIdUniform("uTex", inputTexId, 0)
-            if (useLut) program.setSamplerTexIdUniform("uLut", lutTex, 1)
+            // Сэмплер должен указывать на текстуру всегда: без таблицы Media3 падал на bind
+            // («No call to setSamplerTexId»), и превью отключало ВСЕ эффекты — цветокор и эффекты «не работали».
+            program.setSamplerTexIdUniform("uLut", if (useLut) lutTex else inputTexId, 1)
             program.setFloatUniform("uSize", lutSize.toFloat())
             program.setFloatUniform("uUseLut", if (useLut) 1f else 0f)
             val edge = (g.vignette.coerceIn(0f, 100f) / 100f * 0.85f).coerceIn(0f, 1f)

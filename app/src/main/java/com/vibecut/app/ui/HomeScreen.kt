@@ -27,6 +27,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +49,8 @@ fun HomeScreen(
     isPro: Boolean,
     projects: List<ProjectSummary>,
     onOpenPro: () -> Unit,
-    onClipsPicked: (List<Uri>) -> Unit,
+    /** Выбранные видео и формат кадра нового проекта. */
+    onClipsPicked: (List<Uri>, com.vibecut.app.model.FrameFormat) -> Unit,
     onOpenProject: (String) -> Unit,
     onRenameProject: (String, String) -> Unit,
     onDuplicateProject: (String) -> Unit,
@@ -53,12 +58,32 @@ fun HomeScreen(
 ) {
     // Системный выбор фото и видео: без разрешений на доступ ко всей галерее.
     val context = LocalContext.current
+    // Перед выбором видео — формат кадра (9:16, 16:9, свой размер…); запоминается для следующего раза.
+    var showNewSheet by remember { mutableStateOf(false) }
+    var newFormat by remember { mutableStateOf(com.vibecut.app.model.FrameFormats.load(context)) }
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris ->
         // Постоянный доступ, чтобы проект открывался и после перезапуска телефона.
         uris.forEach { context.keepReadAccess(it) }
-        if (uris.isNotEmpty()) onClipsPicked(uris)
+        if (uris.isNotEmpty()) onClipsPicked(uris, newFormat)
+    }
+    if (showNewSheet) {
+        // Окно поверх всего экрана: главный экран — прокручиваемая колонка, внутри неё панель не легла бы сверху.
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showNewSheet = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            NewProjectSheet(
+                initial = newFormat,
+                onPickVideos = { f ->
+                    newFormat = f
+                    showNewSheet = false
+                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                },
+                onDismiss = { showNewSheet = false },
+            )
+        }
     }
 
     Column(
@@ -100,9 +125,7 @@ fun HomeScreen(
                 .height(92.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(VC.Lime)
-                .clickable {
-                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                }
+                .clickable { showNewSheet = true }
                 .padding(horizontal = 18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -126,7 +149,7 @@ fun HomeScreen(
             onRename = onRenameProject,
             onDuplicate = onDuplicateProject,
             onDelete = onDeleteProject,
-            onNew = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+            onNew = { showNewSheet = true },
         )
         Spacer(Modifier.height(24.dp))
     }

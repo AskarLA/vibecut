@@ -206,14 +206,14 @@ class MainActivity : ComponentActivity() {
                                         isPro = isPro,
                                         projects = projects,
                                         onOpenPro = { showPro = true },
-                                        onClipsPicked = { uris ->
+                                        onClipsPicked = { uris, fmt ->
                                             busy = true
                                             scope.launch {
                                                 // Новый проект создаётся и сохраняется сразу — даже если редактор закроют, он не потеряется.
                                                 val created = withContext(Dispatchers.IO) {
                                                     val clips = uris.mapNotNull { Clip.load(applicationContext, it) }
                                                     if (clips.isEmpty()) null
-                                                    else store.create(store.nextName(), clips).also { store.save(it, thumbnail(it)) }
+                                                    else store.create(store.nextName(), clips).copy(format = fmt).also { store.save(it, thumbnail(it)) }
                                                 }
                                                 busy = false
                                                 if (created == null) toast("Не удалось открыть выбранные видео")

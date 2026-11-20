@@ -16,6 +16,15 @@ data class FxSpec(val id: String, val title: String, val min: Float, val max: Fl
  * Все эффекты, кроме SMOOTH_SLOWMO, — шейдеры на GPU, одни и те же в превью и экспорте.
  */
 enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) {
+    SHAKE(
+        "Тряска", "Камера трясётся: сила, частота и поворот — ставьте ключи на удары",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 40f, "%"),
+            FxSpec("speed", "Частота", 1f, 30f, 10f, " в с"),
+            FxSpec("rotation", "Поворот", 0f, 100f, 30f, "%"),
+            FxSpec("zoom", "Запас по краям", 0f, 100f, 60f, "%"),
+        )
+    ),
     MOTION_BLUR(
         "Смаз движения", "Как RSMB: смазывает движение — тряску, зум, ключи и то, что движется в кадре",
         listOf(

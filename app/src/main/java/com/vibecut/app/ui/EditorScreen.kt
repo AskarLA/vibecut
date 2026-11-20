@@ -1,5 +1,13 @@
 package com.vibecut.app.ui
 
+import androidx.compose.material.icons.rounded.AspectRatio
+import com.vibecut.app.export.LookEffect
+import com.vibecut.app.model.FrameFormats
+import com.vibecut.app.model.Looks
+import com.vibecut.app.model.LookState
+import com.vibecut.app.model.LookParams
+import com.vibecut.app.model.AdjustLayers
+import com.vibecut.app.model.AdjustLayer
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import com.vibecut.app.model.StemMode
 import com.vibecut.app.audio.Stems
@@ -53,6 +61,7 @@ import androidx.media3.common.PlaybackException
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Close
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -270,6 +279,15 @@ fun EditorScreen(
     var selectedLayer by remember { mutableStateOf<Long?>(null) }
     // Маркеры на таймлайне и выбранный маркер.
     var markers by remember { mutableStateOf(project.markers) }
+    // Формат кадра, лук на весь ролик и корректирующие слои цвета.
+    var format by remember { mutableStateOf(project.format) }
+    var look by remember { mutableStateOf(project.look) }
+    var adjustLayers by remember { mutableStateOf(project.adjustLayers) }
+    var selectedAdjust by remember { mutableStateOf<Long?>(null) }
+    // Для шейдеров превью (GL-поток): время проекта и луки. Обновляются из UI без перезапуска плеера.
+    val previewProjectMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    val lookRef = remember { AtomicReference<LookParams?>(null) }
+    val adjustRef = remember { AtomicReference<List<AdjustLayer>>(emptyList()) }
     // Озвучка текста и голоса синтезатора речи.
     var voiceovers by remember { mutableStateOf(project.voiceovers) }
     var voices by remember { mutableStateOf<List<Voiceovers.VoiceInfo>>(emptyList()) }
@@ -278,6 +296,8 @@ fun EditorScreen(
     var toast by remember { mutableStateOf<String?>(null) }
     // Полный экран: только видео и кнопка Play — чтобы хорошо рассмотреть результат.
     var fullscreen by remember { mutableStateOf(false) }
+    // Доля экрана под таймлайн и инструменты (тянется ручкой над ними).
+    var bottomFrac by remember { mutableFloatStateOf(loadBottomFrac(context)) }
     // Прогресс анализа нейросетью: что делаем и доля (null — ничего не идёт).
     var aiProgress by remember { mutableStateOf<Pair<String, Float>?>(null) }
     // Текущая работа нейросети — чтобы «Отмена» могла её остановить.
@@ -319,7 +339,7 @@ fun EditorScreen(
     LaunchedEffect(clips, music, clipVolume, texts, grade, overlays, markers, voiceovers) {
         val c = clips ?: return@LaunchedEffect
         delay(1000)
-        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers, voiceovers = voiceovers))
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers, voiceovers = voiceovers, format = format, look = look, adjustLayers = adjustLayers))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
@@ -352,6 +372,9 @@ fun EditorScreen(
         }
         if (tr) add(TransitionGlEffect { us -> previewTr(fxState.get(), itemHint.get(), us) })
         add(LiveGradeEffect { liveGrade.get() })
+        // Лук всего ролика и корректирующие слои — тот же шейдер LookEffect, что в экспорте.
+        add(LookEffect { lookRef.get() })
+        add(LookEffect { AdjustLayers.lookAt(adjustRef.get(), previewProjectMs.get()) })
     }
     var appliedFx by remember { mutableStateOf(project.clips.flatMap { c -> c.effects.map { it.type }.filter { it.kind != FxKind.SLOWMO } }.toSet()) }
     var appliedTr by remember { mutableStateOf(Transitions.any(project.clips)) }
@@ -590,6 +613,10 @@ fun EditorScreen(
         val pos = player.currentPosition
         player.seekTo(player.currentMediaItemIndex, if (redrawFlip) pos + 1 else (pos - 1).coerceAtLeast(0L))
     }
+    // Лук и корректирующие слои — в ссылки для шейдера; на паузе кадр перерисовывается сразу.
+    LaunchedEffect(look) { lookRef.set(if (look.isOff) null else Looks.mix(look.params, look.amount)); redrawPaused() }
+    LaunchedEffect(adjustLayers) { adjustRef.set(adjustLayers); redrawPaused() }
+    LaunchedEffect(Unit) { snapshotFlow { position }.collect { previewProjectMs.set(it) } }
     var gradeVersion by remember { mutableLongStateOf(0L) }
     LaunchedEffect(grade, gradeBypass) {
         delay(60)
@@ -843,7 +870,7 @@ fun EditorScreen(
                     val t = Tracking.cached(context, c) ?: Tracking.analyze(context, c) { p -> scope.launch(Dispatchers.Main) { aiProgress = "Нейросеть ищет человека" to p } }
                     t to videoAspectOf(context, c.uri)
                 }
-                val keys = Tracking.autoReframe(c, track, aspect)
+                val keys = Tracking.autoReframe(c, track, aspect, format.aspect)
                 commit(list.toMutableList().also { it[index] = c.copy(keyframes = keys) })
                 toast = "Автокадр: человек в центре, ${keys.size} ключей — можно поправить в «Кадрах»"
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -944,7 +971,7 @@ fun EditorScreen(
             val c = withContext(Dispatchers.IO) { Clip.load(context, uri) }
             if (c == null) { toast = "Не удалось открыть ролик"; return@launch }
             // Во сколько раз увеличить вписанный кадр, чтобы он закрыл весь 9:16 без полей.
-            val fill = if (aspect > 9f / 16f) aspect / (9f / 16f) else (9f / 16f) / aspect
+            val fill = if (aspect > format.aspect) aspect / format.aspect else format.aspect / aspect
             val l = OverlayClip(
                 uri = uri, sourceMs = c.sourceMs, endMs = minOf(c.sourceMs, 3_000L), atMs = position,
                 transform = com.vibecut.app.model.Transform(scale = fill),
@@ -996,7 +1023,7 @@ fun EditorScreen(
             // Анализ нейросетью ещё идёт — экспорт подождёт его (иначе эффект не применится).
             while (aiProgress != null) delay(200)
             Fonts.preload(context, texts.map { it.fontId })
-            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings) { exportState = it }
+            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings, format = format, look = look, adjustLayers = adjustLayers) { exportState = it }
         }
     }
 
@@ -1039,6 +1066,7 @@ fun EditorScreen(
     fun closePanel() {
         when {
             selectedText != null -> selectedText = null
+            selectedAdjust != null -> selectedAdjust = null
             animPanel == "grade" -> { animPanel = null; gradeBypass = false }
             animPanel == "shake" && shakeFromFx -> { animPanel = "fx"; shakeFromFx = false }
             animPanel != null -> {
@@ -1055,7 +1083,7 @@ fun EditorScreen(
             selectedMarker != null -> selectedMarker = null
         }
     }
-    val panelOpen = selectedText != null || animPanel != null || speedBefore != null || trimming || selected == SEL_MUSIC || selectedLayer != null || selectedMarker != null
+    val panelOpen = selectedText != null || selectedAdjust != null || animPanel != null || speedBefore != null || trimming || selected == SEL_MUSIC || selectedLayer != null || selectedMarker != null
     // Кнопка «Назад» телефона сначала выходит из полного экрана и закрывает панели, а не весь редактор.
     BackHandler(enabled = fullscreen || panelOpen) { if (fullscreen) fullscreen = false else closePanel() }
 
@@ -1072,7 +1100,7 @@ fun EditorScreen(
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(project.name, color = VC.Fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
                     Text(
-                        "${exportSettings.res.label} · 9:16 · ${list.size} клип." + (music?.let { " · ${it.bpm.toInt()} BPM" } ?: ""),
+                        "${exportSettings.res.label} · ${FrameFormats.label(format)} · ${list.size} клип." + (music?.let { " · ${it.bpm.toInt()} BPM" } ?: ""),
                         color = VC.Mute, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace
                     )
                 }
@@ -1106,7 +1134,7 @@ fun EditorScreen(
                     }
                     // Рамка 9:16 как у готового видео: всё, что вылезает за неё, обрезается так же, как в экспорте.
                     Box(
-                        Modifier.aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
+                        Modifier.aspectRatio(format.aspect, matchHeightConstraintsFirst = true)
                             .clip(RoundedCornerShape(8.dp)).background(Color.Black)
                             .then(if (kfClip != null) Modifier.border(1.5.dp, VC.Lime, RoundedCornerShape(8.dp)) else Modifier)
                             .transformGestures(
@@ -1123,9 +1151,9 @@ fun EditorScreen(
                         // Media3 сам поворачивает кадр по метаданным файла — берём размер как есть.
                         val w = videoSize.width
                         val h = videoSize.height
-                        val ar = if (w > 0 && h > 0) w * videoSize.pixelWidthHeightRatio / h else 9f / 16f
-                        // Вписываем видео в рамку 9:16: шире рамки — по ширине, уже — по высоте.
-                        val fit = if (ar >= 9f / 16f) Modifier.fillMaxWidth().aspectRatio(ar)
+                        val ar = if (w > 0 && h > 0) w * videoSize.pixelWidthHeightRatio / h else format.aspect
+                        // Вписываем видео в рамку формата: шире рамки — по ширине, уже — по высоте.
+                        val fit = if (ar >= format.aspect) Modifier.fillMaxWidth().aspectRatio(ar)
                         else Modifier.fillMaxHeight().aspectRatio(ar, matchHeightConstraintsFirst = true)
                         Box(Modifier.fillMaxSize().onSizeChanged { previewSize = it }.previewTransformLive(motionNow), contentAlignment = Alignment.Center) {
                             AndroidView(
@@ -1245,8 +1273,22 @@ fun EditorScreen(
             val m = music
             val selText = texts.firstOrNull { it.id == selectedText }
             val layerOpen = overlays.firstOrNull { it.id == selectedLayer }
-            // Треть экрана: превью получает больше места, панели внутри прокручиваются.
-            val bottomH = (LocalConfiguration.current.screenHeightDp * 0.34f).dp.coerceIn(220.dp, 330.dp)
+            // Высоту низа можно тянуть за ручку: потянул вниз — превью больше. Запоминается между запусками.
+            val screenH = LocalConfiguration.current.screenHeightDp
+            val bottomH = (screenH * bottomFrac).dp.coerceIn(170.dp, (screenH * 0.6f).dp)
+            Box(
+                Modifier.fillMaxWidth().height(22.dp).background(VC.Bg)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(onDragEnd = { saveBottomFrac(context, bottomFrac) }) { _, dy ->
+                            bottomFrac = (bottomFrac - dy / (screenH * density)).coerceIn(0.2f, 0.6f)
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        // Двойное нажатие: быстро переключить «большое превью» ↔ обычный вид.
+                        detectTapGestures(onDoubleTap = { bottomFrac = if (bottomFrac > 0.27f) 0.22f else 0.34f; saveBottomFrac(context, bottomFrac) })
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Box(Modifier.width(44.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(VC.Line)) }
             Box(Modifier.fillMaxWidth().height(bottomH).background(VC.Panel)) {
                 BoxPart {
                 Column(Modifier.fillMaxSize()) {
@@ -1305,6 +1347,13 @@ fun EditorScreen(
                                 selectedLayer = null
                                 selectedText = if (selectedText == id) null else id
                             },
+                            adjustLayers = adjustLayers,
+                            selectedAdjust = selectedAdjust,
+                            adjustTitle = { l -> Looks.PRESETS.firstOrNull { it.id == l.look.presetId }?.title ?: "Свой лук" },
+                            onAdjustTap = { id ->
+                                player.pause(); selected = -1; selectedText = null; selectedLayer = null
+                                selectedAdjust = if (selectedAdjust == id) null else id
+                            },
                             layers = overlays,
                             selectedLayer = selectedLayer,
                             onLayerTap = { id ->
@@ -1358,6 +1407,7 @@ fun EditorScreen(
                             // Монтаж
                             0 -> {
                                 Tool(Icons.Rounded.ContentCut, "Разрезать") { split() }
+                                Tool(Icons.Rounded.AspectRatio, "Формат") { player.pause(); selected = -1; animPanel = "format" }
                                 Tool(Icons.Rounded.Movie, "Вставки") {
                                     if (list.isNotEmpty()) {
                                         player.pause(); selected = -1; selectedText = null
@@ -1433,6 +1483,20 @@ fun EditorScreen(
                             // Цвет
                             else -> {
                                 Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); selected = -1; animPanel = "grade" }
+                                Tool(Icons.Rounded.AutoAwesome, "Луки") { player.pause(); selected = -1; animPanel = "looks" }
+                                Tool(Icons.Rounded.Layers, "Корр. слой") {
+                                    if (list.isNotEmpty()) {
+                                        player.pause(); selected = -1; selectedText = null; selectedLayer = null
+                                        // Новый слой сразу с выразительным луком — эффект виден сразу, а не «ничего не изменилось».
+                                        val start = Looks.PRESETS.firstOrNull { it.id != "none" }
+                                        val next = AdjustLayers.add(adjustLayers, position, totalRaw)
+                                        val added = next.lastOrNull()
+                                        adjustLayers = if (added != null && start != null)
+                                            AdjustLayers.update(next, added.copy(look = LookState(start.id, start.params, 1f))) else next
+                                        selectedAdjust = added?.id
+                                        toast = "Корректирующий слой на 3 с — тяните края на таймлайне"
+                                    }
+                                }
                             }
                         } else {
                             Tool(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = VC.Mute) { selected = -1 }
@@ -1553,6 +1617,32 @@ fun EditorScreen(
                             onSeek = { ms -> player.pause(); seekGlobal(ms) },
                             onDone = { closePanel() },
                         )
+                    }
+                    animPanel == "format" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        FormatPanel(current = format, onChange = { format = it }, onDone = { closePanel() })
+                    }
+                    animPanel == "looks" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        val c0 = remember { list.getOrNull(Track.indexAt(list, position)) }
+                        val frame = rememberClipFrame(c0?.uri, c0?.let { (it.startMs + it.endMs) / 2 } ?: 0L)
+                        LooksPanel(state = look, frame = frame, onChange = { look = it }, onDone = { closePanel() })
+                    }
+                    selectedAdjust != null && adjustLayers.any { it.id == selectedAdjust } -> PanelHost(scroll = true, onClose = { selectedAdjust = null }) {
+                        val l = adjustLayers.first { it.id == selectedAdjust }
+                        val c0 = remember(l.id) { list.getOrNull(Track.indexAt(list, l.atMs)) }
+                        val frame = rememberClipFrame(c0?.uri, c0?.let { (it.startMs + it.endMs) / 2 } ?: 0L)
+                        AdjustLayerPanel(
+                            layer = l, projectMs = totalRaw,
+                            onChange = { n -> adjustLayers = AdjustLayers.update(adjustLayers, n) },
+                            onDuplicate = { adjustLayers = AdjustLayers.duplicate(adjustLayers, l.id, totalRaw) },
+                            onDelete = { adjustLayers = AdjustLayers.delete(adjustLayers, l.id); selectedAdjust = null; toast = "Слой удалён" },
+                            onDone = { selectedAdjust = null },
+                        ) {
+                            LooksPanel(
+                                state = l.look, frame = frame,
+                                onChange = { st -> adjustLayers = AdjustLayers.update(adjustLayers, l.copy(look = st)) },
+                                onDone = { selectedAdjust = null },
+                            )
+                        }
                     }
                     animPanel == "broll" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         BrollPanel(phrase = brollPhrase, onInsert = { f, v -> insertBroll(f, v.aspect) }, onDone = { closePanel() })
@@ -1818,6 +1908,7 @@ fun EditorScreen(
             // Слоумо нейросетью — самая долгая часть экспорта: предупреждаем заранее.
             val rife = list.any { c -> c.effects.any { it.enabled && it.type == FxType.SMOOTH_SLOWMO && it.valueAt("ai", 0L) >= 0.5f } }
             ExportSheet(
+                format = format,
                 durationMs = list.sumOf { it.lengthMs },
                 aiNote = if (rife) "В проекте слоумо нейросетью — экспорт займёт дольше обычного." else null,
                 onExport = { exportWith(it) },
@@ -1887,6 +1978,10 @@ private fun Timeline(
     texts: List<TextLayer>,
     selectedText: Long?,
     onTextTap: (Long) -> Unit,
+    adjustLayers: List<AdjustLayer>,
+    selectedAdjust: Long?,
+    adjustTitle: (AdjustLayer) -> String,
+    onAdjustTap: (Long) -> Unit,
     layers: List<OverlayClip>,
     selectedLayer: Long?,
     onLayerTap: (Long) -> Unit,
@@ -2163,6 +2258,10 @@ private fun Timeline(
                 }
                 if (texts.isNotEmpty()) {
                     TextTrackRow(texts, selectedText, dpPerMs, total, onTextTap)
+                }
+                // Корректирующие слои цвета — над видео, как Adjustment Layer в AE.
+                if (adjustLayers.isNotEmpty()) {
+                    AdjustTrackRow(adjustLayers, selectedAdjust, dpPerMs, total, adjustTitle, onAdjustTap)
                 }
             }
             // Линии маркеров через все дорожки — видно, что под меткой на каждом слое.
@@ -2607,3 +2706,13 @@ private class CleanBackup(
     val markers: List<com.vibecut.app.model.Marker>,
     val voiceovers: List<com.vibecut.app.audio.Voiceover>,
 )
+
+private const val EDITOR_PREFS = "editor_layout"
+
+/** Высота низа редактора (доля экрана): 0,34 по умолчанию. */
+private fun loadBottomFrac(context: android.content.Context): Float =
+    context.getSharedPreferences(EDITOR_PREFS, android.content.Context.MODE_PRIVATE).getFloat("bottom", 0.34f).coerceIn(0.2f, 0.6f)
+
+private fun saveBottomFrac(context: android.content.Context, v: Float) {
+    context.getSharedPreferences(EDITOR_PREFS, android.content.Context.MODE_PRIVATE).edit().putFloat("bottom", v).apply()
+}

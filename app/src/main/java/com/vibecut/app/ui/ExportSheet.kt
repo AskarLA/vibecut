@@ -51,6 +51,8 @@ import java.util.Locale
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExportSheet(
+    /** Формат проекта: размер в подсказке и в итоге — по нему. */
+    format: com.vibecut.app.model.FrameFormat = com.vibecut.app.model.FrameFormat.VERTICAL,
     durationMs: Long,
     aiNote: String?,
     onExport: (ExportSettings) -> Unit,
@@ -91,7 +93,8 @@ fun ExportSheet(
                     }
                 }
             }
-            VcHint(if (s.res.ordinal >= ExportRes.K2.ordinal) "Чётче, но экспорт дольше и файл заметно больше" else "${s.res.w}×${s.res.h}, вертикальное 9:16")
+            val (ow, oh) = com.vibecut.app.model.FrameFormats.exportSize(format, s.res.w)
+            VcHint(if (s.res.ordinal >= ExportRes.K2.ordinal) "$ow×$oh — чётче, но экспорт дольше и файл заметно больше" else "$ow×$oh · ${com.vibecut.app.model.FrameFormats.label(format)}")
 
             VcSectionTitle("Частота кадров")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

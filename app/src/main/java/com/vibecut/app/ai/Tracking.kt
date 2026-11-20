@@ -249,11 +249,12 @@ object Tracking {
      * Чтобы не было чёрных краёв: |x| ≤ (scale·wF − 1)/2, |y| ≤ (scale·hF − 1)/2.
      * Положение — среднее по окну трека ±250 мс: камера движется спокойнее, чем сам человек.
      */
-    fun autoReframe(clip: Clip, track: List<TrackPoint>, videoAspect: Float): List<Keyframe> {
+    fun autoReframe(clip: Clip, track: List<TrackPoint>, videoAspect: Float, frameAspect: Float = FRAME_ASPECT): List<Keyframe> {
         if (track.isEmpty() || videoAspect <= 0f) return emptyList()
-        val scale = fillScale(videoAspect)
-        val wF = fitW(videoAspect)
-        val hF = fitH(videoAspect)
+        // Вписывание видео в кадр проекта (а не только в 9:16).
+        val wF = if (videoAspect >= frameAspect) 1f else videoAspect / frameAspect
+        val hF = if (videoAspect >= frameAspect) frameAspect / videoAspect else 1f
+        val scale = 1f / min(wF, hF)
         val maxX = ((scale * wF - 1f) / 2f).coerceAtLeast(0f)
         val maxY = ((scale * hF - 1f) / 2f).coerceAtLeast(0f)
         val len = clip.lengthMs

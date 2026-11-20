@@ -9,3 +9,15 @@
 # ищется по имени, и R8 без этого правила вырезает его — релиз падал при запуске
 # («Failed to create an instance of androidx.work.impl.WorkDatabase»).
 -keep class * extends androidx.room.RoomDatabase { <init>(); }
+
+# Нейросети: ONNX Runtime и MediaPipe вызывают свои классы из нативного кода и через отражение —
+# R8 не видит этих вызовов и вырезал бы классы (падение при первом же ИИ-эффекте в релизе).
+-keep class ai.onnxruntime.** { *; }
+-keep class com.google.mediapipe.** { *; }
+-keep class com.google.protobuf.** { *; }
+-dontwarn com.google.mediapipe.**
+-dontwarn com.google.protobuf.**
+
+# Whisper сообщает прогресс из C++ через метод onProgress — имя должно сохраниться.
+-keep interface com.vibecut.app.audio.WhisperNative$Progress { *; }
+-keep class * implements com.vibecut.app.audio.WhisperNative$Progress { *; }

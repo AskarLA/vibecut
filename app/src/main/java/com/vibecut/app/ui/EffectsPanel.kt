@@ -216,14 +216,28 @@ private fun EfEdit(
         else -> Unit
     }
 
+    // Время в клипе прямо в панели: таймлайн под панелью закрыт, а без перемотки второй ключ не поставить.
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(VC.Card).padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Время в клипе", color = VC.Fg, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text("%.2f с".format(playheadMs / 1000f), color = VC.Lime, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        }
+        Slider(
+            value = playheadMs.coerceIn(0L, clipLengthMs).toFloat(),
+            onValueChange = { onSeek(it.toLong()) },
+            valueRange = 0f..clipLengthMs.coerceAtLeast(1L).toFloat(),
+            colors = SliderDefaults.colors(thumbColor = VC.Fg, activeTrackColor = VC.Fg, inactiveTrackColor = VC.Line),
+            modifier = Modifier.height(36.dp)
+        )
+        Text(
+            "Как анимировать: перемотайте сюда → поменяйте ползунок → нажмите ◆. Повторите в другом месте — эффект плавно перейдёт между ключами.",
+            color = VC.Mute, fontSize = 11.sp, lineHeight = 15.sp
+        )
+    }
+
     effect.type.specs.forEach { spec ->
         EfParamRow(spec, effect, clipLengthMs, playheadMs, onUpdate, onSeek)
     }
-
-    Text(
-        "◆ — ключ под плейхедом. Поставьте два ключа в разных местах — эффект будет меняться во времени",
-        color = VC.Mute, fontSize = 11.sp, lineHeight = 15.sp
-    )
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
@@ -290,16 +304,20 @@ private fun EfParamRow(
             colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
             modifier = Modifier.height(44.dp)
         )
-        if (animated) EfKeyStrip(param, clipLengthMs, playheadMs, onSeek)
+        if (animated) EfKeyStrip(param, clipLengthMs, playheadMs, onSeek) { ms -> effect.valueAt(spec.id, ms) to (spec.min to spec.max) }
     }
 }
 
 /** Тонкая лента 24dp: ключи параметра по длине клипа и линия плейхеда; тап по ромбу — перемотка. */
 @Composable
-private fun EfKeyStrip(param: FxParam, clipLengthMs: Long, playheadMs: Long, onSeek: (Long) -> Unit) {
+private fun EfKeyStrip(
+    param: FxParam, clipLengthMs: Long, playheadMs: Long, onSeek: (Long) -> Unit,
+    /** Значение и диапазон параметра в момент ms — для графика по времени. */
+    valueAt: (Long) -> Pair<Float, Pair<Float, Float>>,
+) {
     val len = clipLengthMs.coerceAtLeast(1L).toFloat()
     Canvas(
-        Modifier.fillMaxWidth().height(24.dp).clip(RoundedCornerShape(6.dp)).background(VC.Card)
+        Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(6.dp)).background(VC.Card)
             .pointerInput(param.keys, clipLengthMs) {
                 detectTapGestures { pos ->
                     val pad = 12.dp.toPx()
@@ -314,6 +332,19 @@ private fun EfKeyStrip(param: FxParam, clipLengthMs: Long, playheadMs: Long, onS
         val cy = size.height / 2
         val px = pad + w * (playheadMs / len).coerceIn(0f, 1f)
         drawLine(VC.Line, Offset(pad, cy), Offset(pad + w, cy), strokeWidth = 2.dp.toPx())
+        // График значения по времени: видно, как эффект нарастает и спадает между ключами.
+        val top = 4.dp.toPx()
+        val bottom = size.height - 4.dp.toPx()
+        val graph = Path()
+        for (i in 0..60) {
+            val ms = (len * i / 60f).toLong()
+            val (v, range) = valueAt(ms)
+            val k = ((v - range.first) / (range.second - range.first).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)
+            val x = pad + w * i / 60f
+            val y = bottom - (bottom - top) * k
+            if (i == 0) graph.moveTo(x, y) else graph.lineTo(x, y)
+        }
+        drawPath(graph, VC.Lime.copy(alpha = 0.6f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
         drawLine(VC.Fg, Offset(px, 0f), Offset(px, size.height), strokeWidth = 1.5.dp.toPx())
         val r = 6.dp.toPx()
         param.keys.forEach { k ->

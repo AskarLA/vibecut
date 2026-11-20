@@ -1,5 +1,11 @@
 package com.vibecut.app.export
 
+import com.vibecut.app.model.Looks
+import com.vibecut.app.model.AdjustLayers
+import com.vibecut.app.model.AdjustLayer
+import com.vibecut.app.model.LookState
+import com.vibecut.app.model.FrameFormats
+import com.vibecut.app.model.FrameFormat
 import com.vibecut.app.model.StemMode
 import com.vibecut.app.audio.Stems
 import com.vibecut.app.audio.DenoiseAudioProcessor
@@ -86,10 +92,14 @@ class Exporter(private val context: Context) {
         /** Озвучка текста — звуковые дорожки поверх. */
         voiceovers: List<Voiceover> = emptyList(),
         settings: ExportSettings = ExportSettings(),
+        /** Формат кадра проекта: пропорция отсюда, «разрешение» экспорта задаёт короткую сторону. */
+        format: FrameFormat = FrameFormat.VERTICAL,
+        /** Лук на весь ролик и корректирующие слои — поверх всего видео (после сложения слоёв). */
+        look: LookState = LookState(),
+        adjustLayers: List<AdjustLayer> = emptyList(),
         onState: (State) -> Unit,
     ) {
-        val outW = settings.width
-        val outH = settings.height
+        val (outW, outH) = FrameFormats.exportSize(format, settings.res.w)
         val out = File(context.cacheDir, "vibecut_export_${System.currentTimeMillis()}.mp4")
 
         val starts = clips.runningFold(0L) { acc, c -> acc + c.lengthMs }
@@ -110,7 +120,7 @@ class Exporter(private val context: Context) {
                 // Нейросетевые (маска человека, глубина) — тоже на исходном кадре: маски посчитаны по нему же.
                 // Время исходника = начало куска + srcOffsetAt (учитывает кривую скорости).
                 for (type in FxType.entries) for (e in c.effects.filter { it.enabled && it.type == type }) when (type.kind) {
-                    FxKind.SHADER -> add(FxGlEffect(type) { us -> fxFrameAt(e, c, clipMs(us), starts[i], beatsMs) })
+                    FxKind.SHADER -> add(FxGlEffect(type) { us -> fxFrameAt(e, c, clipMs(us), starts[i], beatsMs, format.aspect) })
                     FxKind.PERSON -> add(PersonGlEffect(type) { us ->
                         val ms = clipMs(us)
                         PersonFrame(PersonMasks.maskAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms))
@@ -189,7 +199,13 @@ class Exporter(private val context: Context) {
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             // Текст и водяной знак — поверх всего ролика, после сложения слоёв: слой не закроет знак.
             .apply {
-                val top = listOfNotNull(textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
+                // Луки — до текста: текст и водяной знак не перекрашиваются. Время здесь — время всего ролика.
+                val lookNow = if (look.isOff) null else Looks.mix(look.params, look.amount)
+                val looks = listOfNotNull(
+                    lookNow?.let { p -> LookEffect { p } },
+                    if (adjustLayers.isNotEmpty()) LookEffect { us -> AdjustLayers.lookAt(adjustLayers, us / 1000) } else null,
+                )
+                val top = looks + listOfNotNull(textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
                 if (top.isNotEmpty()) setEffects(Effects(emptyList(), top))
             }
             .build()

@@ -194,6 +194,14 @@ fun FxPreviewCanvas(type: FxType, frame: ImageBitmap?, clock: State<Float>, modi
                     scale(1f + 0.06f * t, box.center) { drawFrameCover(img, box) }
                     scale(1f + 0.16f * t, box.center) { clipPath(ovalPath) { drawFrameCover(img, box) } }
                 }
+                FxType.SHAKE -> {
+                    val tt = t * 2 * PI
+                    val dx = (sin(tt * 3) + 0.5 * sin(tt * 7)).toFloat() * w * 0.04f
+                    val dy = (sin(tt * 4 + 1) + 0.5 * sin(tt * 9)).toFloat() * h * 0.025f
+                    scale(1.12f, box.center) {
+                        rotate((sin(tt * 5) * 3).toFloat(), box.center) { translate(dx, dy) { drawFrameCover(img, box) } }
+                    }
+                }
                 FxType.TWITCH -> {
                     // Рывок держится 1/8 с: сдвиг, зум и разъезд цветов.
                     val slot = (t * 16).toInt()

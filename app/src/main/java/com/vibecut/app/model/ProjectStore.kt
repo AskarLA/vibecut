@@ -29,6 +29,12 @@ data class Project(
     val voiceovers: List<com.vibecut.app.audio.Voiceover> = emptyList(),
     /** Маркеры на шкале. */
     val markers: List<Marker> = emptyList(),
+    /** Формат кадра (размер холста): старые проекты — 9:16. */
+    val format: FrameFormat = FrameFormat.VERTICAL,
+    /** Лук на весь ролик (поверх цветокора). */
+    val look: LookState = LookState(),
+    /** Корректирующие слои цвета на таймлайне. */
+    val adjustLayers: List<AdjustLayer> = emptyList(),
 )
 
 /**
@@ -92,6 +98,9 @@ class ProjectStore(context: Context) {
                 markers = o.optJSONArray("markers")?.objects()?.map { m ->
                     Marker(Clip.nextId(), m.getLong("ms"), m.optInt("c", 0), m.optString("l", ""))
                 } ?: emptyList(),
+                format = o.optJSONObject("format")?.let { frameFormatFromJson(it) } ?: FrameFormat.VERTICAL,
+                look = lookStateFromJson(o.optJSONObject("look")),
+                adjustLayers = adjustLayersFromJson(o.optJSONArray("adjust")),
             )
         } catch (e: Exception) {
             null
@@ -206,6 +215,9 @@ class ProjectStore(context: Context) {
         if (!p.grade.isNeutral) put("grade", gradeToJson(p.grade))
         if (p.overlays.isNotEmpty()) put("overlays", JSONArray().also { a -> p.overlays.forEach { a.put(overlayToJson(it)) } })
         if (p.voiceovers.isNotEmpty()) put("voiceovers", JSONArray().also { a -> p.voiceovers.forEach { a.put(com.vibecut.app.audio.Voiceovers.toJson(it)) } })
+        if (p.format != FrameFormat.VERTICAL) put("format", p.format.toJson())
+        if (!p.look.isOff) put("look", p.look.toJson())
+        if (p.adjustLayers.isNotEmpty()) put("adjust", p.adjustLayers.toJsonArray())
         if (p.markers.isNotEmpty()) put("markers", JSONArray().also { a ->
             p.markers.forEach { m ->
                 a.put(JSONObject().put("id", m.id).put("ms", m.ms).put("c", m.color).put("l", m.label))
