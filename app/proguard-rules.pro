@@ -21,3 +21,10 @@
 # Whisper сообщает прогресс из C++ через метод onProgress — имя должно сохраниться.
 -keep interface com.vibecut.app.audio.WhisperNative$Progress { *; }
 -keep class * implements com.vibecut.app.audio.WhisperNative$Progress { *; }
+
+# ML Kit (перевод субтитров) находит свои компоненты по имени класса и создаёт их без параметров —
+# R8 вырезал эти конструкторы («NoSuchMethodException: ...Registrar.<init>»), и перевод не запускался.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_translate.** { *; }
+-dontwarn com.google.mlkit.**
