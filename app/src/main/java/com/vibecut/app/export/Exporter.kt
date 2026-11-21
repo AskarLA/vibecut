@@ -97,6 +97,8 @@ class Exporter(private val context: Context) {
         /** Лук на весь ролик и корректирующие слои — поверх всего видео (после сложения слоёв). */
         look: LookState = LookState(),
         adjustLayers: List<AdjustLayer> = emptyList(),
+        /** Сила ИИ-улучшения (0 — выкл.): сеть идёт по готовому кадру ролика, в разрешении экспорта. */
+        enhance: Float = 0f,
         onState: (State) -> Unit,
     ) {
         val (outW, outH) = FrameFormats.exportSize(format, settings.res.w)
@@ -205,7 +207,10 @@ class Exporter(private val context: Context) {
                     lookNow?.let { p -> LookEffect { p } },
                     if (adjustLayers.isNotEmpty()) LookEffect { us -> AdjustLayers.lookAt(adjustLayers, us / 1000) } else null,
                 )
-                val top = looks + listOfNotNull(textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
+                // Сеть — первой, на готовом кадре нужного размера: так она чинит и «мыло» приближенных кадров
+                // (шортсы из горизонтального видео), и квадраты сжатия исходника. Текст она не трогает.
+                val enh = if (enhance > 0.001f) listOf(EnhanceEffect { enhance }) else emptyList()
+                val top = enh + looks + listOfNotNull(textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
                 if (top.isNotEmpty()) setEffects(Effects(emptyList(), top))
             }
             .build()
@@ -215,7 +220,7 @@ class Exporter(private val context: Context) {
             // Битрейт из «Качества»; если кодировщик телефона не тянет размер или частоту — Media3 сам снизит (fallback).
             .setEncoderFactory(
                 DefaultEncoderFactory.Builder(context)
-                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(settings.videoBitrate).build())
+                    .setRequestedVideoEncoderSettings(encoderSettings(settings))
                     .setEnableFallback(true)
                     .build()
             )
@@ -272,6 +277,18 @@ class Exporter(private val context: Context) {
      * Кривая скорости для Transformer: ступеньки по [SPEED_STEPS] участков исходника.
      * Время, которое передаёт Transformer, считается от начала обрезанного куска (проверено экспортом).
      */
+    /** Битрейт из «Качества», VBR и профиль High для H.264 — только если кодировщик телефона это умеет. */
+    private fun encoderSettings(settings: ExportSettings): VideoEncoderSettings {
+        val support = EncoderSupport(context)
+        return VideoEncoderSettings.Builder()
+            .setBitrate(settings.videoBitrate)
+            .apply {
+                if (support.supportsVbr(settings.codec)) setBitrateMode(android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                support.bestProfile(settings.codec)?.let { (profile, level) -> setEncodingProfileLevel(profile, level) }
+            }
+            .build()
+    }
+
     private fun speedProvider(c: Clip): SpeedProvider {
         val lenUs = c.sourceLengthMs * 1000
         val segUs = (lenUs / SPEED_STEPS).coerceAtLeast(1)

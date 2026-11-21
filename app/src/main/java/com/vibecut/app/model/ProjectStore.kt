@@ -35,6 +35,8 @@ data class Project(
     val look: LookState = LookState(),
     /** Корректирующие слои цвета на таймлайне. */
     val adjustLayers: List<AdjustLayer> = emptyList(),
+    /** Сила ИИ-улучшения кадра (0 — выключено). */
+    val enhance: Float = 0f,
 )
 
 /**
@@ -101,6 +103,7 @@ class ProjectStore(context: Context) {
                 format = o.optJSONObject("format")?.let { frameFormatFromJson(it) } ?: FrameFormat.VERTICAL,
                 look = lookStateFromJson(o.optJSONObject("look")),
                 adjustLayers = adjustLayersFromJson(o.optJSONArray("adjust")),
+                enhance = o.optDouble("enhance", 0.0).toFloat().coerceIn(0f, 1.5f),
             )
         } catch (e: Exception) {
             null
@@ -218,6 +221,7 @@ class ProjectStore(context: Context) {
         if (p.format != FrameFormat.VERTICAL) put("format", p.format.toJson())
         if (!p.look.isOff) put("look", p.look.toJson())
         if (p.adjustLayers.isNotEmpty()) put("adjust", p.adjustLayers.toJsonArray())
+        if (p.enhance > 0f) put("enhance", p.enhance.toDouble())
         if (p.markers.isNotEmpty()) put("markers", JSONArray().also { a ->
             p.markers.forEach { m ->
                 a.put(JSONObject().put("id", m.id).put("ms", m.ms).put("c", m.color).put("l", m.label))

@@ -12,11 +12,16 @@ enum class ExportRes(val label: String, val w: Int, val h: Int) {
     K4("4K", 2160, 3840),
 }
 
-/** Качество = сколько бит на пиксель кадра: битрейт растёт вместе с разрешением и частотой кадров. */
+/**
+ * Качество = сколько бит на пиксель кадра: битрейт растёт вместе с разрешением и частотой кадров.
+ * Значения подняты: в эдитах много движения и эффектов, на 0.12 (7.5 Мбит/с в 1080p) появлялись квадраты,
+ * а TikTok/Reels всё равно пережимают — чем чище исходник, тем лучше после них.
+ */
 enum class ExportQuality(val label: String, val bitsPerPixel: Float) {
-    SMALL("Меньше файл", 0.07f),
-    NORMAL("Рекомендуемое", 0.12f),
-    HIGH("Высокое", 0.2f),
+    SMALL("Меньше файл", 0.09f),
+    NORMAL("Рекомендуемое", 0.18f),
+    HIGH("Высокое", 0.28f),
+    MAX("Максимум", 0.4f),
 }
 
 enum class ExportCodec(val label: String, val hint: String, val mime: String) {
@@ -97,6 +102,28 @@ class EncoderSupport(context: Context) {
     }
 
     fun supports(codec: ExportCodec): Boolean = supports(codec, ExportRes.P720, 30)
+
+    /**
+     * Профиль и уровень для кодека: для H.264 — High (сжимает заметно лучше Baseline/Main при том же битрейте),
+     * если его умеет хоть один кодировщик; иначе null — Media3 выберет сам.
+     */
+    fun bestProfile(codec: ExportCodec): Pair<Int, Int>? {
+        if (codec != ExportCodec.H264) return null
+        val high = android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+        return encoders.asSequence().mapNotNull { info ->
+            val type = info.supportedTypes.firstOrNull { it.equals(codec.mime, ignoreCase = true) } ?: return@mapNotNull null
+            runCatching { info.getCapabilitiesForType(type).profileLevels.filter { it.profile == high }.maxOfOrNull { it.level } }.getOrNull()
+        }.firstOrNull()?.let { high to it }
+    }
+
+    /** VBR: битрейт тратится там, где в кадре движение, — при том же размере файла меньше квадратов. */
+    fun supportsVbr(codec: ExportCodec): Boolean = encoders.any { info ->
+        val type = info.supportedTypes.firstOrNull { it.equals(codec.mime, ignoreCase = true) } ?: return@any false
+        runCatching {
+            info.getCapabilitiesForType(type).encoderCapabilities
+                .isBitrateModeSupported(android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+        }.getOrDefault(false)
+    }
 
     /** Лучшее доступное на этом телефоне: если сохранённое не поддерживается — снижаем разрешение/частоту. */
     fun fit(s: ExportSettings): ExportSettings {

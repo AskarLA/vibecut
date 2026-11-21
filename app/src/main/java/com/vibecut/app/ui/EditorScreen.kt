@@ -2,6 +2,7 @@ package com.vibecut.app.ui
 
 import androidx.compose.material.icons.rounded.AspectRatio
 import com.vibecut.app.export.LookEffect
+import com.vibecut.app.export.EnhanceEffect
 import com.vibecut.app.model.FrameFormats
 import com.vibecut.app.model.Looks
 import com.vibecut.app.model.LookState
@@ -34,6 +35,7 @@ import com.vibecut.app.util.Diagnostics
 import androidx.compose.material.icons.rounded.ClosedCaption
 import com.vibecut.app.audio.Subtitles
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.HighQuality
 import com.vibecut.app.model.TransitionType
 import com.vibecut.app.model.AutoEdit
 import androidx.compose.runtime.derivedStateOf
@@ -283,6 +285,10 @@ fun EditorScreen(
     var format by remember { mutableStateOf(project.format) }
     var look by remember { mutableStateOf(project.look) }
     var adjustLayers by remember { mutableStateOf(project.adjustLayers) }
+    // ИИ-улучшение (сила 0 — выкл.) и «Сравнить»: пока держат кнопку, превью без сети.
+    var enhance by remember { mutableStateOf(project.enhance) }
+    var enhanceCompare by remember { mutableStateOf(false) }
+    val enhanceRef = remember { AtomicReference(project.enhance) }
     var selectedAdjust by remember { mutableStateOf<Long?>(null) }
     // Для шейдеров превью (GL-поток): время проекта и луки. Обновляются из UI без перезапуска плеера.
     val previewProjectMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
@@ -339,7 +345,7 @@ fun EditorScreen(
     LaunchedEffect(clips, music, clipVolume, texts, grade, overlays, markers, voiceovers) {
         val c = clips ?: return@LaunchedEffect
         delay(1000)
-        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers, voiceovers = voiceovers, format = format, look = look, adjustLayers = adjustLayers))
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers, voiceovers = voiceovers, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
@@ -371,6 +377,8 @@ fun EditorScreen(
             }
         }
         if (tr) add(TransitionGlEffect { us -> previewTr(fxState.get(), itemHint.get(), us) })
+        // Нейросеть улучшения — до цвета: она учена на «сыром» кадре. Та же сеть, что в экспорте.
+        add(EnhanceEffect { enhanceRef.get() })
         add(LiveGradeEffect { liveGrade.get() })
         // Лук всего ролика и корректирующие слои — тот же шейдер LookEffect, что в экспорте.
         add(LookEffect { lookRef.get() })
@@ -616,6 +624,7 @@ fun EditorScreen(
     // Лук и корректирующие слои — в ссылки для шейдера; на паузе кадр перерисовывается сразу.
     LaunchedEffect(look) { lookRef.set(if (look.isOff) null else Looks.mix(look.params, look.amount)); redrawPaused() }
     LaunchedEffect(adjustLayers) { adjustRef.set(adjustLayers); redrawPaused() }
+    LaunchedEffect(enhance, enhanceCompare) { enhanceRef.set(if (enhanceCompare) 0f else enhance); redrawPaused() }
     LaunchedEffect(Unit) { snapshotFlow { position }.collect { previewProjectMs.set(it) } }
     var gradeVersion by remember { mutableLongStateOf(0L) }
     LaunchedEffect(grade, gradeBypass) {
@@ -1023,7 +1032,7 @@ fun EditorScreen(
             // Анализ нейросетью ещё идёт — экспорт подождёт его (иначе эффект не применится).
             while (aiProgress != null) delay(200)
             Fonts.preload(context, texts.map { it.fontId })
-            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings, format = format, look = look, adjustLayers = adjustLayers) { exportState = it }
+            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance) { exportState = it }
         }
     }
 
@@ -1484,6 +1493,7 @@ fun EditorScreen(
                             else -> {
                                 Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); selected = -1; animPanel = "grade" }
                                 Tool(Icons.Rounded.AutoAwesome, "Луки") { player.pause(); selected = -1; animPanel = "looks" }
+                                Tool(Icons.Rounded.HighQuality, "Улучшение") { player.pause(); selected = -1; animPanel = "enhance" }
                                 Tool(Icons.Rounded.Layers, "Корр. слой") {
                                     if (list.isNotEmpty()) {
                                         player.pause(); selected = -1; selectedText = null; selectedLayer = null
@@ -1620,6 +1630,12 @@ fun EditorScreen(
                     }
                     animPanel == "format" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         FormatPanel(current = format, onChange = { format = it }, onDone = { closePanel() })
+                    }
+                    animPanel == "enhance" -> PanelHost(scroll = true, onClose = { enhanceCompare = false; closePanel() }) {
+                        EnhancePanel(
+                            strength = enhance, onStrength = { enhance = it }, onCompare = { enhanceCompare = it },
+                            onClose = { enhanceCompare = false; closePanel() },
+                        )
                     }
                     animPanel == "looks" -> PanelHost(scroll = true, onClose = { closePanel() }) {
                         val c0 = remember { list.getOrNull(Track.indexAt(list, position)) }
