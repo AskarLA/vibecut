@@ -1,6 +1,7 @@
 package com.vibecut.app.ui
 
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Animation
 import com.vibecut.app.export.LookEffect
 import com.vibecut.app.export.EnhanceEffect
 import com.vibecut.app.model.FrameFormats
@@ -8,6 +9,7 @@ import com.vibecut.app.model.Looks
 import com.vibecut.app.model.LookState
 import com.vibecut.app.model.LookParams
 import com.vibecut.app.model.AdjustLayers
+import com.vibecut.app.model.Motion
 import com.vibecut.app.model.AdjustLayer
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import com.vibecut.app.model.StemMode
@@ -290,6 +292,9 @@ fun EditorScreen(
     var enhanceCompare by remember { mutableStateOf(false) }
     val enhanceRef = remember { AtomicReference(project.enhance) }
     var selectedAdjust by remember { mutableStateOf<Long?>(null) }
+    // Анимации-графика (титры, плашки, счётчики, переходы) и выбранная.
+    var motion by remember { mutableStateOf(project.motion) }
+    var selectedMotion by remember { mutableStateOf<Long?>(null) }
     // Для шейдеров превью (GL-поток): время проекта и луки. Обновляются из UI без перезапуска плеера.
     val previewProjectMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val lookRef = remember { AtomicReference<LookParams?>(null) }
@@ -342,10 +347,10 @@ fun EditorScreen(
     }
 
     // Автосохранение: через секунду после последней правки, чтобы не писать файл на каждый пиксель ползунка.
-    LaunchedEffect(clips, music, clipVolume, texts, grade, overlays, markers, voiceovers) {
+    LaunchedEffect(clips, music, clipVolume, texts, grade, overlays, markers, voiceovers, motion) {
         val c = clips ?: return@LaunchedEffect
         delay(1000)
-        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers, voiceovers = voiceovers, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance))
+        onSave(project.copy(clips = c, music = music, clipVolume = clipVolume, texts = texts, grade = grade, overlays = overlays, markers = markers, voiceovers = voiceovers, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance, motion = motion))
     }
 
     // ---- Плееры: видео главный, музыка подстраивается под него ----
@@ -639,6 +644,7 @@ fun EditorScreen(
         if (clips != null && totalRaw > 0) {
             Layers.clampTo(overlays, totalRaw).let { if (it != overlays) overlays = it }
             Markers.clampTo(markers, totalRaw).let { if (it != markers) markers = it }
+            Motion.clampAll(motion, totalRaw).let { if (it != motion) motion = it }
         }
     }
     val usedFx = list.flatMap { c -> c.effects.map { it.type }.filter { it.kind != FxKind.SLOWMO } }.toSet()
@@ -1032,7 +1038,7 @@ fun EditorScreen(
             // Анализ нейросетью ещё идёт — экспорт подождёт его (иначе эффект не применится).
             while (aiProgress != null) delay(200)
             Fonts.preload(context, texts.map { it.fontId })
-            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance) { exportState = it }
+            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance, motion = motion) { exportState = it }
         }
     }
 
@@ -1076,6 +1082,7 @@ fun EditorScreen(
         when {
             selectedText != null -> selectedText = null
             selectedAdjust != null -> selectedAdjust = null
+            selectedMotion != null -> selectedMotion = null
             animPanel == "grade" -> { animPanel = null; gradeBypass = false }
             animPanel == "shake" && shakeFromFx -> { animPanel = "fx"; shakeFromFx = false }
             animPanel != null -> {
@@ -1187,6 +1194,8 @@ fun EditorScreen(
                             val lEffects = remember(fxBroken) { if (fxBroken) emptyList() else listOf<androidx.media3.common.Effect>(LiveGradeEffect { liveGrade.get() }) }
                             LayerPreview(overlays, { position }, playing, lEffects, selectedLayer, Modifier.fillMaxSize())
                         }
+                        // Анимации под текстом: подписи пользователя остаются сверху.
+                        if (motion.isNotEmpty()) Part { MotionPreviewLayer(motion, position, Modifier.fillMaxSize()) }
                         Part { TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize()) }
                     }
                 }
@@ -1356,6 +1365,12 @@ fun EditorScreen(
                                 selectedLayer = null
                                 selectedText = if (selectedText == id) null else id
                             },
+                            motion = motion,
+                            selectedMotion = selectedMotion,
+                            onMotionTap = { id ->
+                                player.pause(); selected = -1; selectedText = null; selectedLayer = null; selectedAdjust = null
+                                selectedMotion = if (selectedMotion == id) null else id
+                            },
                             adjustLayers = adjustLayers,
                             selectedAdjust = selectedAdjust,
                             adjustTitle = { l -> Looks.PRESETS.firstOrNull { it.id == l.look.presetId }?.title ?: "Свой лук" },
@@ -1471,6 +1486,12 @@ fun EditorScreen(
                                     }
                                 }
                                 Tool(Icons.Rounded.ClosedCaption, "Субтитры") { if (list.isNotEmpty()) openSubtitles() }
+                                Tool(Icons.Rounded.Animation, "Анимация") {
+                                    if (list.isNotEmpty()) {
+                                        player.pause(); selected = -1; selectedText = null; selectedLayer = null; selectedAdjust = null; selectedMotion = null
+                                        animPanel = "motion"
+                                    }
+                                }
                             }
                             // Эффекты
                             3 -> {
@@ -1641,6 +1662,29 @@ fun EditorScreen(
                         val c0 = remember { list.getOrNull(Track.indexAt(list, position)) }
                         val frame = rememberClipFrame(c0?.uri, c0?.let { (it.startMs + it.endMs) / 2 } ?: 0L)
                         LooksPanel(state = look, frame = frame, onChange = { look = it }, onDone = { closePanel() })
+                    }
+                    animPanel == "motion" -> PanelHost(scroll = true, onClose = { closePanel() }) {
+                        MotionCreatePanel(
+                            atMs = position, projectMs = totalRaw, aspect = format.aspect,
+                            onCreate = { l, summary ->
+                                motion = motion + l
+                                animPanel = null
+                                selectedMotion = l.id
+                                seekGlobal(l.startMs)
+                                toast = summary
+                            },
+                            onDone = { closePanel() },
+                        )
+                    }
+                    selectedMotion != null && motion.any { it.id == selectedMotion } -> PanelHost(scroll = true, onClose = { selectedMotion = null }) {
+                        val l = motion.first { it.id == selectedMotion }
+                        MotionEditPanel(
+                            layer = l, projectMs = totalRaw,
+                            onChange = { n -> motion = motion.map { if (it.id == n.id) Motion.clamp(n, totalRaw) else it } },
+                            onDuplicate = { motion = Motion.duplicate(motion, l.id, totalRaw) },
+                            onDelete = { motion = motion.filterNot { it.id == l.id }; selectedMotion = null; toast = "Анимация удалена" },
+                            onDone = { selectedMotion = null },
+                        )
                     }
                     selectedAdjust != null && adjustLayers.any { it.id == selectedAdjust } -> PanelHost(scroll = true, onClose = { selectedAdjust = null }) {
                         val l = adjustLayers.first { it.id == selectedAdjust }
@@ -1994,6 +2038,9 @@ private fun Timeline(
     texts: List<TextLayer>,
     selectedText: Long?,
     onTextTap: (Long) -> Unit,
+    motion: List<com.vibecut.app.model.MotionLayer>,
+    selectedMotion: Long?,
+    onMotionTap: (Long) -> Unit,
     adjustLayers: List<AdjustLayer>,
     selectedAdjust: Long?,
     adjustTitle: (AdjustLayer) -> String,
@@ -2275,6 +2322,9 @@ private fun Timeline(
                 if (texts.isNotEmpty()) {
                     TextTrackRow(texts, selectedText, dpPerMs, total, onTextTap)
                 }
+                if (motion.isNotEmpty()) {
+                    MotionTrackRow(motion, selectedMotion, dpPerMs, total, onMotionTap)
+                }
                 // Корректирующие слои цвета — над видео, как Adjustment Layer в AE.
                 if (adjustLayers.isNotEmpty()) {
                     AdjustTrackRow(adjustLayers, selectedAdjust, dpPerMs, total, adjustTitle, onAdjustTap)
@@ -2286,7 +2336,7 @@ private fun Timeline(
         // Плейхед неподвижен по центру — двигается таймлайн.
         Box(
             Modifier.align(Alignment.TopCenter).width(2.dp)
-                .height((if (texts.isEmpty()) 134.dp else 168.dp) + 46.dp * Layers.rowCount(layers) + (if (markers.isEmpty()) 0.dp else 34.dp)).background(VC.Lime)
+                .height((if (texts.isEmpty()) 134.dp else 168.dp) + (if (motion.isEmpty()) 0.dp else 34.dp) + 46.dp * Layers.rowCount(layers) + (if (markers.isEmpty()) 0.dp else 34.dp)).background(VC.Lime)
         )
     }
 }

@@ -99,6 +99,8 @@ class Exporter(private val context: Context) {
         adjustLayers: List<AdjustLayer> = emptyList(),
         /** Сила ИИ-улучшения (0 — выкл.): сеть идёт по готовому кадру ролика, в разрешении экспорта. */
         enhance: Float = 0f,
+        /** Анимации-графика: поверх видео, под текстом. */
+        motion: List<com.vibecut.app.model.MotionLayer> = emptyList(),
         onState: (State) -> Unit,
     ) {
         val (outW, outH) = FrameFormats.exportSize(format, settings.res.w)
@@ -210,7 +212,7 @@ class Exporter(private val context: Context) {
                 // Сеть — первой, на готовом кадре нужного размера: так она чинит и «мыло» приближенных кадров
                 // (шортсы из горизонтального видео), и квадраты сжатия исходника. Текст она не трогает.
                 val enh = if (enhance > 0.001f) listOf(EnhanceEffect { enhance }) else emptyList()
-                val top = enh + looks + listOfNotNull(textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
+                val top = enh + looks + listOfNotNull(motionOverlayEffect(motion, outW, outH), textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
                 if (top.isNotEmpty()) setEffects(Effects(emptyList(), top))
             }
             .build()

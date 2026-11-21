@@ -37,6 +37,8 @@ data class Project(
     val adjustLayers: List<AdjustLayer> = emptyList(),
     /** Сила ИИ-улучшения кадра (0 — выключено). */
     val enhance: Float = 0f,
+    /** Анимации-графика (ИИ-анимации). */
+    val motion: List<MotionLayer> = emptyList(),
 )
 
 /**
@@ -104,6 +106,7 @@ class ProjectStore(context: Context) {
                 look = lookStateFromJson(o.optJSONObject("look")),
                 adjustLayers = adjustLayersFromJson(o.optJSONArray("adjust")),
                 enhance = o.optDouble("enhance", 0.0).toFloat().coerceIn(0f, 1.5f),
+                motion = Motion.listFromJson(o.optJSONArray("motion")),
             )
         } catch (e: Exception) {
             null
@@ -222,6 +225,7 @@ class ProjectStore(context: Context) {
         if (!p.look.isOff) put("look", p.look.toJson())
         if (p.adjustLayers.isNotEmpty()) put("adjust", p.adjustLayers.toJsonArray())
         if (p.enhance > 0f) put("enhance", p.enhance.toDouble())
+        if (p.motion.isNotEmpty()) put("motion", Motion.listToJson(p.motion))
         if (p.markers.isNotEmpty()) put("markers", JSONArray().also { a ->
             p.markers.forEach { m ->
                 a.put(JSONObject().put("id", m.id).put("ms", m.ms).put("c", m.color).put("l", m.label))
