@@ -28,7 +28,7 @@ class TrackingTest {
     fun reframeCentersFaceWithoutBlackEdges() {
         val clip = Clip(uri = Uri.EMPTY, sourceMs = 4000)
         val keys = Tracking.autoReframe(clip, staticTrack(0.8f, 0.5f, 4000), aspect)
-        assertTrue(keys.size >= 8)
+        assertTrue(keys.size >= 2)
         assertEquals(clip.lengthMs, keys.last().timeMs)
         val wF = 1f // 16:9 вписано по ширине кадра 9:16
         for (k in keys) {
@@ -50,6 +50,29 @@ class TrackingTest {
         for (k in keys) assertTrue(abs(k.t.x) <= (k.t.scale - 1f) / 2f + 1e-4f)
         // Человек у края: x упирается в границу.
         assertEquals(-(3.16f - 1f) / 2f, keys.first().t.x, 0.01f)
+    }
+
+    @Test
+    fun reframeSnapsOnSourceCut() {
+        val clip = Clip(uri = Uri.EMPTY, sourceMs = 2000)
+        // До 1000 мс человек слева, после склейки — справа.
+        val track = (0L..2000L step 100).map { TrackPoint(it, if (it < 1000) 0.3f else 0.7f, 0.5f, 0.2f, 1f, cut = it == 1000L) }
+        val keys = Tracking.autoReframe(clip, track, aspect)
+        val before = keys.last { it.timeMs < 1000 }
+        val after = keys.first { it.timeMs >= 1000 }
+        // Ступенька: между ключами 1 мс, кадр сразу на новом человеке, без проплыва через середину.
+        assertTrue("шаг ${after.timeMs - before.timeMs}", after.timeMs - before.timeMs <= 1)
+        assertTrue(before.t.x > 0f && after.t.x < 0f)
+    }
+
+    @Test
+    fun reframeIgnoresSmallJitter() {
+        val clip = Clip(uri = Uri.EMPTY, sourceMs = 3000)
+        // Лицо дрожит на ±2% — камера стоит (мёртвая зона), ключей только начало и конец.
+        val track = (0L..3000L step 100).map { TrackPoint(it, 0.5f + if ((it / 100) % 2 == 0L) 0.02f else -0.02f, 0.5f, 0.2f, 1f) }
+        val keys = Tracking.autoReframe(clip, track, aspect)
+        val xs = keys.map { it.t.x }
+        assertTrue("камера дёргается: $xs", xs.max() - xs.min() < 1e-4f)
     }
 
     @Test

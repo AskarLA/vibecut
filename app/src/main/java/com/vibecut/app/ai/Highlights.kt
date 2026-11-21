@@ -533,29 +533,16 @@ object Highlights {
             Tracking.analyze(context, trackClip) { _ -> }
         } catch (e: CancellationException) { throw e } catch (e: Throwable) { emptyList() }
 
-        // Транскрипт и акценты (PODCAST).
+        // Транскрипт (PODCAST). Акценты и скачки плана больше не считаем — зумов в шортсах нет.
         val lines: List<SubLine> = if (mode == HighlightMode.PODCAST) loadLines(context, uri, src, h) else emptyList()
-        val accentsSrc = if (mode == HighlightMode.PODCAST) accentTimes(context, uri, h, lines) else emptyList()
-
-        fun toProject(t: Long): Long? {
-            val k = keeps.indexOfFirst { t >= it.first && t <= it.last }
-            return if (k < 0) null else pre[k] + (t - keeps[k].first)
-        }
-        val accentsProject = accentsSrc.mapNotNull { toProject(it) }
-
-        // Скачки кадра (PODCAST): на новой мысли и на склейках пауз план меняется общий ↔ крупный.
-        val jumps = if (mode == HighlightMode.PODCAST) jumpTimes(lines, pre.dropLast(1), ::toProject) else emptyList()
-
-        // Ключи на каждом куске: базовое кадрирование + лёгкие наезды на акцентах + скачки плана.
+        // Ключи на каждом куске: кадрирование по лицу, масштаб постоянный.
         val starts = Track.starts(clips)
         clips = clips.mapIndexed { i, c ->
             val base = try {
                 if (track.isEmpty()) emptyList() else Tracking.autoReframe(c, track, aspect)
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { emptyList() }
-            val local = accentsProject.map { it - starts[i] }.filter { it in 0 until c.lengthMs }
-            val withAcc = withAccents(base, fill, c.lengthMs, local)
-            val startLevel = jumps.count { it <= starts[i] } % 2
-            c.copy(keyframes = withJumps(withAcc, c.lengthMs, jumps.map { it - starts[i] }, startLevel))
+            // Без зумов: ни наездов на акцентах, ни скачков на крупный план — только камера за лицом.
+            c.copy(keyframes = base.ifEmpty { listOf(Keyframe(0, Transform(0f, 0f, fill, 0f), Easing.LINEAR)) })
         }
 
         // Переходы на сменах кадра (FILM): между кусками одного куска keepRanges.
