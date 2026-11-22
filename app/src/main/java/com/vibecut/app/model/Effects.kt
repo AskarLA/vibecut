@@ -8,8 +8,49 @@ data class FxKey(val timeMs: Long, val v: Float, val easing: Easing = Easing.DEF
 /** Параметр эффекта: постоянное значение, а если есть ключи — анимация по ключам (value тогда не используется). */
 data class FxParam(val value: Float, val keys: List<FxKey> = emptyList())
 
-/** Описание ползунка параметра. */
-data class FxSpec(val id: String, val title: String, val min: Float, val max: Float, val default: Float, val unit: String = "")
+/** Описание ползунка параметра. choices — у целого параметра-выбора подписи вариантов (min, min+1, ...): кнопки вместо ползунка. */
+data class FxSpec(
+    val id: String, val title: String, val min: Float, val max: Float, val default: Float, val unit: String = "",
+    val choices: List<String>? = null,
+)
+
+/** Группы эффектов в браузере. */
+enum class FxCategory(val title: String) {
+    CAMERA("Камера"), LIGHT("Свет"), STYLE("Стиль"), DISTORT("Искажения"), TIME("Время"), AI("По человеку"),
+}
+
+/**
+ * Эффект «на бит»: главный параметр (FxType.intensityId) умножается на огибающую — за attackFrames до бита
+ * нарастает, на бите 1, за decayFrames спадает до floor. every — срабатывать на каждый N-й бит.
+ * Кадры — при 30 к/с. Одна функция для превью и экспорта: время и биты — в шкале проекта.
+ */
+data class BeatSync(val attackFrames: Int = 1, val decayFrames: Int = 8, val every: Int = 1, val floor: Float = 0f) {
+    fun envelope(projectMs: Long, beatsMs: List<Long>): Float {
+        if (beatsMs.isEmpty()) return floor
+        val step = every.coerceAtLeast(1)
+        val att = attackFrames.coerceAtLeast(0) * FRAME_MS
+        val dec = decayFrames.coerceAtLeast(1) * FRAME_MS
+        // Последний бит не позже момента и первый после него (с учётом «каждый N-й»).
+        var i = beatsMs.binarySearch(projectMs).let { if (it >= 0) it else -it - 2 }
+        while (i >= 0 && i % step != 0) i--
+        var j = (if (i >= 0) i + 1 else 0)
+        while (j < beatsMs.size && j % step != 0) j++
+        var env = 0f
+        if (i >= 0) {
+            val d = (projectMs - beatsMs[i]) / dec
+            if (d < 1f) env = maxOf(env, (1f - d) * (1f - d))
+        }
+        if (j < beatsMs.size && att > 0f) {
+            val d = (beatsMs[j] - projectMs) / att
+            if (d < 1f) env = maxOf(env, 1f - d)
+        }
+        return floor + (1f - floor) * env.coerceIn(0f, 1f)
+    }
+
+    companion object {
+        const val FRAME_MS = 1000f / 30f
+    }
+}
 
 /**
  * Виды эффектов. Порядок в enum = порядок применения к кадру (сначала смаз движения, зерно — последним).
@@ -23,6 +64,32 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             FxSpec("speed", "Частота", 1f, 30f, 10f, " в с"),
             FxSpec("rotation", "Поворот", 0f, 100f, 30f, "%"),
             FxSpec("zoom", "Запас по краям", 0f, 100f, 60f, "%"),
+            FxSpec("axis", "Направление", 0f, 3f, 0f, choices = listOf("Во все стороны", "Вертикально", "Горизонтально", "Поворотом")),
+        )
+    ),
+    ZOOM_PUNCH(
+        "Зум-удар", "Резкий наезд с радиальным смазом — ставится на биты сам",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("zoom", "Наезд", 0f, 100f, 25f, "%"),
+            FxSpec("blur", "Радиальный смаз", 0f, 100f, 50f, "%"),
+        )
+    ),
+    SHAKE_3D(
+        "3D-тряска", "Камера трясётся с наклоном в глубину — края зеркалятся, чёрного нет",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 50f, "%"),
+            FxSpec("speed", "Частота", 1f, 30f, 8f, " в с"),
+            FxSpec("tilt", "Наклон в 3D", 0f, 100f, 60f, "%"),
+            FxSpec("rotation", "Поворот", 0f, 100f, 30f, "%"),
+        )
+    ),
+    TILT_3D(
+        "3D-наклон", "Кадр наклоняется в перспективе, как лист бумаги; ставьте ключи на углы",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("rx", "Наклон вперёд-назад", -60f, 60f, 20f, "°"),
+            FxSpec("ry", "Поворот влево-вправо", -60f, 60f, -15f, "°"),
         )
     ),
     MOTION_TILE(
@@ -31,7 +98,7 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             FxSpec("width", "Ширина плитки", 10f, 100f, 100f, "%"),
             FxSpec("height", "Высота плитки", 10f, 100f, 100f, "%"),
             FxSpec("output", "Размер вывода", 100f, 500f, 300f, "%"),
-            FxSpec("mirror", "Зеркальные края", 0f, 1f, 1f),
+            FxSpec("mirror", "Зеркальные края", 0f, 1f, 1f, choices = listOf("Нет", "Да")),
             FxSpec("phase", "Сдвиг плиток", 0f, 100f, 0f, "%"),
         )
     ),
@@ -80,7 +147,7 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
     ),
     MIRROR(
         "Зеркало", "Отражение половины кадра: 0 — слева направо, 1 — сверху вниз, 2 — обе",
-        listOf(FxSpec("axis", "Ось", 0f, 2f, 0f))
+        listOf(FxSpec("axis", "Ось", 0f, 2f, 0f, choices = listOf("Слева направо", "Сверху вниз", "Обе")))
     ),
     ZOOM_BLUR(
         "Радиальное размытие", "Смаз от центра к краям — для ударов и переходов",
@@ -120,6 +187,16 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
     RGB_SPLIT(
         "RGB-сдвиг", "Каналы цвета разъезжаются — глитч",
         listOf(FxSpec("amount", "Сила", 0f, 100f, 30f), FxSpec("angle", "Угол", 0f, 360f, 0f, "°"))
+    ),
+    GLITCH(
+        "Глитч", "Цифровой сбой: рваные блоки, разъезд цветов и строки развёртки",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 60f, "%"),
+            FxSpec("rate", "Частота сбоев", 1f, 30f, 12f, " в с"),
+            FxSpec("blocks", "Блоки", 0f, 100f, 60f, "%"),
+            FxSpec("rgb", "Сдвиг цвета", 0f, 100f, 50f, "%"),
+            FxSpec("lines", "Строки развёртки", 0f, 100f, 40f, "%"),
+        )
     ),
     FLASH(
         "Вспышка", "Кадр заливается белым — ставьте ключи на бит",
@@ -182,6 +259,33 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             else -> FxKind.SHADER
         }
 
+    /** Группа в браузере эффектов. */
+    val category: FxCategory
+        get() = when (this) {
+            SHAKE, ZOOM_PUNCH, SHAKE_3D, TILT_3D, MOTION_TILE, MOTION_BLUR, ZOOM_BLUR -> FxCategory.CAMERA
+            GLOW, DEEP_GLOW, LIGHT_RAYS, FLASH, STROBE -> FxCategory.LIGHT
+            RGB_SPLIT, GLITCH, GRAIN, BLUR, TWITCH -> FxCategory.STYLE
+            WAVE_WARP, TURBULENT, FISHEYE, KALEIDA, MIRROR -> FxCategory.DISTORT
+            ECHO, POSTERIZE_TIME, SMOOTH_SLOWMO -> FxCategory.TIME
+            BG_BLUR, BG_REMOVE, PERSON_OUTLINE, DEPTH_3D, DEPTH_BLUR -> FxCategory.AI
+        }
+
+    /**
+     * Главный параметр — его умножает «на бит» (BeatSync). null — у эффекта нет «силы», которую можно
+     * пульсировать (зеркало, дёрганость, плитка, плавное замедление, «убрать фон»).
+     */
+    val intensityId: String?
+        get() = when (this) {
+            MIRROR, POSTERIZE_TIME, MOTION_TILE, SMOOTH_SLOWMO, BG_REMOVE -> null
+            KALEIDA -> "rotation"
+            BLUR -> "radius"
+            PERSON_OUTLINE -> "glow"
+            else -> specs.firstOrNull { it.id == "amount" }?.id ?: specs.first().id
+        }
+
+    /** Эффект хорош «на бит» по умолчанию: при добавлении сразу включаем синхронизацию. */
+    val beatByDefault: Boolean get() = this == ZOOM_PUNCH
+
     /** Шейдерный ли эффект (SMOOTH_SLOWMO работает иначе — через дорисовку кадров в экспорте). */
     /** Обычный шейдер из FxEffects (без анализа кадра). */
     val isShader: Boolean get() = kind == FxKind.SHADER
@@ -199,6 +303,8 @@ data class ClipEffect(
     val type: FxType,
     val params: Map<String, FxParam> = type.specs.associate { it.id to FxParam(it.default) },
     val enabled: Boolean = true,
+    /** «На бит»: главный параметр пульсирует по битам музыки; null — выкл. */
+    val beat: BeatSync? = null,
 ) {
     /** Значение параметра в момент clipMs (с учётом ключей и плавности). */
     fun valueAt(id: String, clipMs: Long): Float {
@@ -210,6 +316,18 @@ data class ClipEffect(
     fun valuesAt(clipMs: Long): Map<String, Float> = type.specs.associate { it.id to valueAt(it.id, clipMs) }
 
     val hasKeys: Boolean get() = params.values.any { it.keys.isNotEmpty() }
+
+    /**
+     * Значения с учётом «на бит»: главный параметр умножается на огибающую в момент проекта projectMs.
+     * Так считают и превью, и экспорт (fxFrameAt, маска человека, глубина).
+     */
+    fun valuesAt(clipMs: Long, projectMs: Long, beatsMs: List<Long>): Map<String, Float> {
+        val v = valuesAt(clipMs)
+        val b = beat ?: return v
+        val id = type.intensityId ?: return v
+        val k = b.envelope(projectMs, beatsMs)
+        return v + (id to (v[id] ?: 0f) * k)
+    }
 }
 
 /** Чистые функции над эффектами. */
@@ -263,6 +381,35 @@ object Fx {
         val keys = if (i >= 0) p.keys.toMutableList().also { it[i] = it[i].copy(v = v) }
         else p.keys + FxKey(t, v, p.keys.lastOrNull { it.timeMs < t }?.easing ?: Easing.DEFAULT)
         return p.copy(keys = keys.sortedBy { it.timeMs })
+    }
+
+    /**
+     * «Ключи на биты»: огибающая «на бит» превращается в обычные ключи главного параметра (их можно
+     * править в графике). На каждом бите внутри клипа — пик со значением параметра сейчас, до него
+     * нарастание, после — спад до floor. beatsInClipMs — биты в выходном времени клипа.
+     */
+    fun keysOnBeats(e: ClipEffect, beatsInClipMs: List<Long>, clipLengthMs: Long, atMs: Long = 0L): ClipEffect {
+        val id = e.type.intensityId ?: return e
+        val b = e.beat ?: BeatSync()
+        val p = e.params[id] ?: FxParam(e.valueAt(id, atMs))
+        val peak = if (p.keys.isEmpty()) p.value else p.keys.maxOf { it.v }
+        val low = peak * b.floor
+        val att = (b.attackFrames * BeatSync.FRAME_MS).toLong()
+        val dec = (b.decayFrames.coerceAtLeast(1) * BeatSync.FRAME_MS).toLong()
+        val beats = beatsInClipMs.filterIndexed { i, _ -> i % b.every.coerceAtLeast(1) == 0 }.filter { it in 0..clipLengthMs }
+        if (beats.isEmpty()) return e
+        val keys = ArrayList<FxKey>()
+        for ((n, t) in beats.withIndex()) {
+            val next = beats.getOrNull(n + 1)
+            val before = (t - att).coerceAtLeast(keys.lastOrNull()?.timeMs?.plus(1) ?: 0L)
+            if (att > 0 && before < t) keys += FxKey(before, low, Easing.LINEAR)
+            keys += FxKey(t, peak, Easing.EASE_OUT)
+            // Спад не заходит за нарастание следующего бита.
+            val end = minOf(t + dec, (next ?: Long.MAX_VALUE) - att - 1, clipLengthMs)
+            // После спада значение держится (ступенька) до нарастания или самого следующего бита.
+            if (end > t) keys += FxKey(end, low, Easing.HOLD)
+        }
+        return e.copy(params = e.params + (id to FxParam(low, keys.distinctBy { it.timeMs }.sortedBy { it.timeMs })), beat = null)
     }
 
     /** Сдвиг всех ключей всех эффектов (обрезка начала клипа). Ключи вне [0, maxMs] отрезаются. */

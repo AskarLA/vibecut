@@ -54,6 +54,10 @@ import com.vibecut.app.model.Fx
 import com.vibecut.app.model.FxParam
 import com.vibecut.app.model.FxSpec
 import com.vibecut.app.model.FxType
+import com.vibecut.app.model.BeatSync
+import com.vibecut.app.model.EffectPreset
+import com.vibecut.app.model.EffectPresets
+import androidx.compose.ui.platform.LocalContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -79,10 +83,18 @@ fun EffectsPanel(
     /** Скорость клипа для «Плавного замедления»: подпись («0.5×», null — обычная) и смена скорости. */
     speedLabel: String? = null,
     onSlowTo: (Float?) -> Unit = {},
+    /** Биты музыки во времени клипа (выходное, от начала клипа) — для «На бит» и «Ключи на биты». */
+    beatsMs: List<Long> = emptyList(),
+    /** Пресет на клип (эффекты, ключи, тряска, скорость) — применяет редактор; null — без пресетов. */
+    onApplyPreset: ((EffectPreset) -> Unit)? = null,
+    /** Свой пресет из текущего клипа с этим именем. */
+    makePreset: ((String) -> EffectPreset)? = null,
 ) {
     // id эффекта в режиме правки; null — список.
     var editId by remember { mutableStateOf<Long?>(null) }
     val editing = effects.firstOrNull { it.id == editId }
+    val ctx = LocalContext.current
+    var userPresets by remember { mutableStateOf(EffectPresets.loadUser(ctx)) }
 
     Column(
         Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -97,15 +109,36 @@ fun EffectsPanel(
                 onToggle = { e -> onChange(effects.map { if (it.id == e.id) it.copy(enabled = !it.enabled) else it }) },
                 onEdit = { editId = it.id },
                 onAdd = { type ->
-                    val e = ClipEffect(type = type)
+                    // Зум-удар сразу «на бит», если в клипе есть биты: так он работает без ключей.
+                    val e = ClipEffect(type = type, beat = if (type.beatByDefault && beatsMs.isNotEmpty()) BeatSync() else null)
                     onChange(effects + e)
                     editId = e.id
-                }
+                },
+                presets = if (onApplyPreset == null) null else {
+                    {
+                        VcSectionTitle("Пресеты", Modifier.padding(top = 4.dp))
+                        FxPresetRow(
+                            presets = EffectPresets.BUILT_IN + userPresets,
+                            onApply = { onApplyPreset(it) },
+                            onSave = {
+                                val mp = makePreset ?: return@FxPresetRow
+                                val p = mp("Мой пресет ${userPresets.size + 1}")
+                                userPresets = userPresets + p
+                                EffectPresets.saveUser(ctx, userPresets)
+                            },
+                            onDelete = { p ->
+                                userPresets = userPresets.filter { it.id != p.id }
+                                EffectPresets.saveUser(ctx, userPresets)
+                            },
+                        )
+                        VcHint("Касание — применить к клипу. «♪» — срабатывает на биты сам. Свой пресет: долгое нажатие — удалить.")
+                    }
+                },
             )
         } else {
             EfEdit(
                 effect = editing, clipLengthMs = clipLengthMs, playheadMs = playheadMs,
-                speedLabel = speedLabel, onSlowTo = onSlowTo,
+                speedLabel = speedLabel, onSlowTo = onSlowTo, beatsMs = beatsMs,
                 onBack = { editId = null },
                 onUpdate = { ne -> onChange(effects.map { if (it.id == ne.id) ne else it }) },
                 onDelete = { onChange(effects.filter { it.id != editing.id }); editId = null },
@@ -124,6 +157,7 @@ private fun EfList(
     onToggle: (ClipEffect) -> Unit,
     onEdit: (ClipEffect) -> Unit,
     onAdd: (FxType) -> Unit,
+    presets: (@Composable () -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
@@ -158,27 +192,9 @@ private fun EfList(
         }
     }
 
+    presets?.invoke()
     VcSectionTitle("Добавить эффект", Modifier.padding(top = 4.dp))
-    // Одни часы на все плитки: каждая показывает, что делает эффект, на кадре этого клипа.
-    val clock = rememberInfiniteTransition(label = "fxClock").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart), label = "fxClockValue",
-    )
-    FxType.entries.chunked(2).forEach { row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            row.forEach { t ->
-                Column(
-                    Modifier.weight(1f).heightIn(min = 64.dp).clip(RoundedCornerShape(12.dp)).background(VC.Card)
-                        .clickable { onAdd(t) }.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    FxPreviewCanvas(t, frame, clock, Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(8.dp)))
-                    Text(t.title, color = VC.Fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(t.hint, color = VC.Mute, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2)
-                }
-            }
-            if (row.size == 1) Spacer(Modifier.weight(1f))
-        }
-    }
+    FxBrowser(frame, onAdd)
 }
 
 @Composable
@@ -188,6 +204,7 @@ private fun EfEdit(
     playheadMs: Long,
     speedLabel: String?,
     onSlowTo: (Float?) -> Unit,
+    beatsMs: List<Long>,
     onBack: () -> Unit,
     onUpdate: (ClipEffect) -> Unit,
     onDelete: () -> Unit,
@@ -215,6 +232,8 @@ private fun EfEdit(
         }
         FxType.MOTION_BLUR -> VcHint("Смаз видно при воспроизведении и в готовом видео: он смазывает движение — тряску, зум, ключи и то, что движется в кадре. На паузе и на неподвижной картинке смазывать нечего.")
         FxType.ECHO, FxType.POSTERIZE_TIME -> VcHint("Эффект во времени: видно при воспроизведении и в готовом видео.")
+        FxType.ZOOM_PUNCH -> VcHint("Зум-удар срабатывает на биты музыки (переключатель «На бит» ниже). Без музыки — выключите его и поставьте ключи на «Силу».")
+        FxType.SHAKE_3D, FxType.TILT_3D -> VcHint("За краями наклонённого кадра — зеркальные копии, чёрных углов нет. Для движения ставьте ключи на углы.")
         FxType.MOTION_TILE -> VcHint("Плитка всегда срабатывает раньше движения: сначала кадр повторяется вокруг себя, потом его двигают ключи, тряска и переходы — поэтому при отъезде, тряске и повороте не видно чёрных краёв. Зеркальные края — без швов между копиями.")
         else -> Unit
     }
@@ -238,8 +257,11 @@ private fun EfEdit(
         )
     }
 
+    FxBeatCard(effect, beatsMs, clipLengthMs, onUpdate)
+
     effect.type.specs.forEach { spec ->
-        EfParamRow(spec, effect, clipLengthMs, playheadMs, onUpdate, onSeek)
+        if (spec.choices != null) FxChoiceRow(spec, effect, playheadMs, onUpdate)
+        else EfParamRow(spec, effect, clipLengthMs, playheadMs, onUpdate, onSeek)
     }
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

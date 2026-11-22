@@ -374,15 +374,15 @@ fun EditorScreen(
             when (t.kind) {
                 FxKind.SHADER -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) })
                 FxKind.PERSON -> add(PersonGlEffect(t) { us ->
-                    previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms) -> PersonFrame(PersonMasks.maskAt(appContext, c, src), e.valuesAt(ms)) }
+                    previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms, at) -> PersonFrame(PersonMasks.maskAt(appContext, c, src), e.valuesAt(ms, at + ms, fxState.get().beats)) }
                 })
                 FxKind.DEPTH -> add(DepthGlEffect(t) { us ->
-                    previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms) -> DepthFrame(DepthMaps.depthAt(appContext, c, src), e.valuesAt(ms), ms) }
+                    previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms, at) -> DepthFrame(DepthMaps.depthAt(appContext, c, src), e.valuesAt(ms, at + ms, fxState.get().beats), ms) }
                 })
                 FxKind.SLOWMO, FxKind.TILE -> Unit
             }
         }
-        if (tr) add(TransitionGlEffect { us -> previewTr(fxState.get(), itemHint.get(), us) })
+        if (tr) add(TransitionGlEffect(format.aspect) { us -> previewTr(fxState.get(), itemHint.get(), us) })
         // «Плитка» в проекте: вписывание и движение всех клипов делает шейдер (как в экспорте), а не Compose —
         // иначе повторы кадра за краями не нарисовать. Выход — уже в пропорции кадра.
         if (FxType.MOTION_TILE in types) add(TileTransformEffect(format.aspect, null, null) { us -> previewTile(fxState.get(), itemHint.get(), us) })
@@ -1194,7 +1194,7 @@ fun EditorScreen(
                         val dWindows = Transitions.dissolveWindows(list, starts, beats)
                         if (dWindows.isNotEmpty()) {
                             val dEffects = remember(fxBroken) { if (fxBroken) emptyList() else listOf<androidx.media3.common.Effect>(LiveGradeEffect { liveGrade.get() }) }
-                            DissolvePreview(dWindows, { position }, playing, dEffects, fit, Modifier.fillMaxSize())
+                            DissolvePreview(dWindows, { position }, playing, dEffects, fit, Modifier.fillMaxSize(), frameAspect = format.aspect, noShader = fxBroken)
                         }
                         // Слои видео поверх основного, снизу вверх; у плееров слоёв тот же живой цветокор.
                         if (overlays.isNotEmpty()) {
@@ -1862,7 +1862,15 @@ fun EditorScreen(
                                 } else replaceClip(selected, sel.copy(effects = fx))
                             },
                             onSeek = { ms -> player.pause(); seekGlobal(starts[selected] + ms) },
-                            onDone = { closePanel() }
+                            onDone = { closePanel() },
+                            // Биты во времени клипа: «На бит» и «Ключи на биты».
+                            beatsMs = beats.filter { it >= starts[selected] && it <= starts[selected] + sel.lengthMs }.map { it - starts[selected] },
+                            onApplyPreset = { p ->
+                                val inClip = beats.filter { it >= starts[selected] && it <= starts[selected] + sel.lengthMs }.map { it - starts[selected] }
+                                replaceClip(selected, com.vibecut.app.model.EffectPresets.apply(p, sel, inClip))
+                                toast = "Пресет «${p.name}»" + if (p.onBeats && inClip.isEmpty()) " — добавьте музыку, чтобы он срабатывал на биты" else ""
+                            },
+                            makePreset = { name -> com.vibecut.app.model.EffectPresets.fromClip(name, sel).also { toast = "Сохранено: ${it.name}" } },
                         )
                     }
                     sel != null && speedBefore != null -> PanelHost(scroll = true, onClose = { closePanel() }) {
@@ -2669,10 +2677,10 @@ private fun previewPick(st: PreviewFx, hint: Int, t: FxType, us: Long): PickedFx
     if (best < 0) return null
     val c = st.clips[best]
     val e = c.effects.first { it.type == t && it.enabled }
-    return PickedFx(c, e, srcMs, c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs)))
+    return PickedFx(c, e, srcMs, c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs)), st.starts.getOrElse(best) { 0L })
 }
 
-private data class PickedFx(val clip: Clip, val effect: ClipEffect, val srcMs: Long, val clipMs: Long)
+private data class PickedFx(val clip: Clip, val effect: ClipEffect, val srcMs: Long, val clipMs: Long, val startMs: Long)
 
 /** Пропорции кадра исходника (ширина/высота) с учётом поворота из метаданных. */
 private fun videoAspectOf(context: android.content.Context, uri: android.net.Uri): Float {

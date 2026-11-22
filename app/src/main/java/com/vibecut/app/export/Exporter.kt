@@ -128,16 +128,16 @@ class Exporter(private val context: Context) {
                     FxKind.SHADER -> add(FxGlEffect(type) { us -> fxFrameAt(e, c, clipMs(us), starts[i], beatsMs, format.aspect) })
                     FxKind.PERSON -> add(PersonGlEffect(type) { us ->
                         val ms = clipMs(us)
-                        PersonFrame(PersonMasks.maskAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms))
+                        PersonFrame(PersonMasks.maskAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms, starts[i] + ms, beatsMs))
                     })
                     FxKind.DEPTH -> add(DepthGlEffect(type) { us ->
                         val ms = clipMs(us)
-                        DepthFrame(DepthMaps.depthAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms), ms)
+                        DepthFrame(DepthMaps.depthAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms, starts[i] + ms, beatsMs), ms)
                     })
                     FxKind.SLOWMO, FxKind.TILE -> Unit
                 }
                 // Шейдер перехода — после эффектов клипа, на том же исходном кадре, что и в превью.
-                if (hasTr) add(TransitionGlEffect { us -> Transitions.frame(clips, i, clipMs(us)).takeUnless { it.shaderIdle } })
+                if (hasTr) add(TransitionGlEffect(format.aspect) { us -> Transitions.frame(clips, i, clipMs(us)).takeUnless { it.shaderIdle } })
                 // Вертикальный кадр 9:16; клипы другой формы вписываются с полями.
                 // «Плитка»: вписывание, движение и повтор кадра вокруг себя — одним шейдером, раньше всего
                 // остального движения (как в After Effects: Motion Tile стоит до трансформации).
@@ -182,7 +182,11 @@ class Exporter(private val context: Context) {
         // Слои и растворения тоже прореживаем: компоновщик берёт ритм кадров у верхней дорожки.
         val dropFx = { listOf<Effect>(FpsLimitEffect(settings.fps.toFloat())) }
         val dissolve = dissolveSequence(windows, projectMs) { w ->
-            dropFx() + listOf(
+            // Сдвиг, куб, шторки, «по яркости»: старый клип сдвигается или вырезается маской на исходном кадре —
+            // там же, где это делает второй плеер в превью. Время кадра дорожки — время проекта.
+            val overlap = if (w.type.fadesOverlay) emptyList()
+            else listOf<Effect>(OverlapGlEffect(format.aspect, premultiplied = false) { us -> w.overlapAt(us / 1000 - w.startMs) })
+            dropFx() + overlap + listOf(
                 Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT),
                 transformEffect { w.motion },
             ) + gradeEffects(grade)

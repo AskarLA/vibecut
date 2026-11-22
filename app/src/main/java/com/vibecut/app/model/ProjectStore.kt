@@ -256,13 +256,13 @@ class ProjectStore(context: Context) {
     }
 
     /** Ключ: положение + время + кривая; маска — только если ключ задаёт не все свойства. */
-    private fun keyframeToJson(k: Keyframe) = transformToJson(k.t).apply {
+    internal fun keyframeToJson(k: Keyframe) = transformToJson(k.t).apply {
         put("timeMs", k.timeMs)
         if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
         if (k.mask != KProp.ALL) put("mask", k.mask)
     }
 
-    private fun keyframeFromJson(k: JSONObject) = Keyframe(
+    internal fun keyframeFromJson(k: JSONObject) = Keyframe(
         k.getLong("timeMs"), transformFromJson(k),
         k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
         k.optInt("mask", KProp.ALL).takeIf { it in 1..KProp.ALL } ?: KProp.ALL,
@@ -307,7 +307,10 @@ class ProjectStore(context: Context) {
             c.keyframes.forEach { k -> a.put(keyframeToJson(k)) }
         })
         c.transitionOut?.let { t ->
-            put("transition", JSONObject().apply { put("type", t.type.name); put("ms", t.durationMs) })
+            put("transition", JSONObject().apply {
+                put("type", t.type.name); put("ms", t.durationMs)
+                if (t.type == TransitionType.DIP_COLOR) put("color", t.color)
+            })
         }
         if (c.effects.isNotEmpty()) put("effects", JSONArray().also { a -> c.effects.forEach { a.put(effectToJson(it)) } })
         c.shake?.let { s ->
@@ -318,6 +321,7 @@ class ProjectStore(context: Context) {
                 put("rotation", s.rotation.toDouble())
                 put("zoom", s.zoom.toDouble())
                 put("onBeat", s.onBeat)
+                if (!s.cover) put("cover", false)
             })
         }
     }
@@ -414,7 +418,7 @@ class ProjectStore(context: Context) {
             // Неизвестный тип (файл из новой версии) — просто склейка.
             transitionOut = o.optJSONObject("transition")?.let { t ->
                 TransitionType.entries.firstOrNull { it.name == t.optString("type") }
-                    ?.let { Transition(it, t.optLong("ms", Transition.DEFAULT_MS)) }
+                    ?.let { Transition(it, t.optLong("ms", Transition.DEFAULT_MS), t.optInt("color", Transition.DEFAULT_COLOR)) }
             },
             shake = o.optJSONObject("shake")?.let { s ->
                 Shake(
@@ -424,6 +428,7 @@ class ProjectStore(context: Context) {
                     rotation = s.getDouble("rotation").toFloat(),
                     zoom = s.getDouble("zoom").toFloat(),
                     onBeat = s.getBoolean("onBeat"),
+                    cover = s.optBoolean("cover", true),
                 )
             },
         )
@@ -433,10 +438,15 @@ class ProjectStore(context: Context) {
 
     private fun easingFromJson(e: JSONObject): Easing = Easing.fromJson(e)
 
-    private fun effectToJson(e: ClipEffect) = JSONObject().apply {
+    internal fun effectToJson(e: ClipEffect) = JSONObject().apply {
         put("id", e.id)
         put("type", e.type.name)
         put("enabled", e.enabled)
+        e.beat?.let { b ->
+            put("beat", JSONObject().apply {
+                put("attack", b.attackFrames); put("decay", b.decayFrames); put("every", b.every); put("floor", b.floor.toDouble())
+            })
+        }
         put("params", JSONObject().also { po ->
             e.params.forEach { (name, p) ->
                 po.put(name, JSONObject().apply {
@@ -456,7 +466,7 @@ class ProjectStore(context: Context) {
     }
 
     /** null — неизвестный тип (файл из более новой версии): эффект пропускаем. */
-    private fun effectFromJson(o: JSONObject): ClipEffect? {
+    internal fun effectFromJson(o: JSONObject): ClipEffect? {
         val type = FxType.entries.firstOrNull { it.name == o.optString("type") } ?: return null
         val po = o.optJSONObject("params")
         // Параметры берём по спецификации типа: недостающие получают значения по умолчанию.
@@ -475,6 +485,9 @@ class ProjectStore(context: Context) {
         return ClipEffect(
             id = if (o.has("id")) o.getLong("id") else Fx.nextId(),
             type = type, params = params, enabled = o.optBoolean("enabled", true),
+            beat = o.optJSONObject("beat")?.let { b ->
+                BeatSync(b.optInt("attack", 1), b.optInt("decay", 8), b.optInt("every", 1), b.optDouble("floor", 0.0).toFloat())
+            },
         )
     }
 

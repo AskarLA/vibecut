@@ -44,12 +44,23 @@ fun DissolvePreview(
     videoEffects: List<Effect>,
     fit: Modifier,
     modifier: Modifier = Modifier,
+    /** Пропорция кадра проекта — для масок и 3D-граней наложения. */
+    frameAspect: Float = 9f / 16f,
+    /** Эффекты GPU сломались — без шейдера наложения (виды с маской покажутся как растворение). */
+    noShader: Boolean = false,
 ) {
     val context = LocalContext.current
-    val player = remember {
+    // Окно, которое сейчас в плеере: шейдер наложения читает его на GL-потоке.
+    val loadedRef = remember { java.util.concurrent.atomic.AtomicReference<Transitions.DissolveWindow?>(null) }
+    val player = remember(frameAspect, noShader) {
         ExoPlayer.Builder(context).build().apply {
             volume = 0f // звук идёт из основного плеера
-            if (videoEffects.isNotEmpty()) setVideoEffects(videoEffects)
+            // Тот же шейдер наложения, что в экспорте; время кадра в превью — от начала исходника.
+            val overlap = if (noShader) emptyList() else listOf<Effect>(com.vibecut.app.export.OverlapGlEffect(frameAspect, premultiplied = true) { us ->
+                loadedRef.get()?.let { w -> w.overlapAt(us / 1000 - w.srcStartMs) }
+            })
+            val all = overlap + videoEffects
+            if (all.isNotEmpty()) setVideoEffects(all)
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
@@ -73,6 +84,7 @@ fun DissolvePreview(
                 if (loaded != null) {
                     player.clearMediaItems()
                     loaded = null
+                    loadedRef.set(null)
                 }
                 alpha = 0f
             } else {
@@ -91,6 +103,7 @@ fun DissolvePreview(
                     player.seekTo(0)
                     player.pause()
                     loaded = w
+                    loadedRef.set(w)
                     motion = w.motion
                 }
                 if (inside == null) {
@@ -99,7 +112,8 @@ fun DissolvePreview(
                     alpha = 0f
                 } else {
                     val t = (pos - w.startMs).coerceIn(0L, w.durationMs)
-                    alpha = Transitions.dissolveAlpha(t, w.durationMs)
+                    // Растворения тают целиком; у шторок, куба и сдвига прозрачность рисует маска шейдера.
+                    alpha = if (noShader) Transitions.dissolveAlpha(t, w.durationMs) else Transitions.overlayAlpha(w.type, t, w.durationMs)
                     if (curPlaying) {
                         if (abs(player.currentPosition - t) > DISSOLVE_DRIFT_MS) player.seekTo(t)
                         if (!player.isPlaying) player.play()
@@ -117,7 +131,8 @@ fun DissolvePreview(
     // TextureView живёт всегда: пересоздание поверхности дорого, прозрачность 0 его прячет.
     Box(modifier.previewTransform(motion).graphicsLayer { this.alpha = alpha }) {
         androidx.compose.ui.viewinterop.AndroidView(
-            factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
+            // Не непрозрачный: альфа маски показывает основной плеер под ним.
+            factory = { ctx -> TextureView(ctx).also { it.isOpaque = false; player.setVideoTextureView(it) } },
             modifier = fit
         )
     }

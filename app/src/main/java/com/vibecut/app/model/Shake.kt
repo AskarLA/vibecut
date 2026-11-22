@@ -15,6 +15,8 @@ data class Shake(
     val rotation: Float,
     val zoom: Float,
     val onBeat: Boolean,
+    /** Увеличить кадр, чтобы края не показывались. false — с «Плиткой»: края закрывают зеркальные копии. */
+    val cover: Boolean = true,
 ) {
     /** Тряски нет: все три силы нулевые. */
     val isOff: Boolean get() = amplitude < 0.005f && rotation < 0.005f && zoom < 0.005f
@@ -30,7 +32,7 @@ data class Shake(
         val maxShift = amplitude * MAX_SHIFT
         val rad = Math.toRadians((rotation * MAX_ROT_DEG).toDouble())
         val rotCover = (cos(rad) + ASPECT * sin(rad)).toFloat()
-        val baseScale = rotCover * (1f + 2f * maxShift)
+        val baseScale = if (cover) rotCover * (1f + 2f * maxShift) else 1f
 
         // Огибающая для режима «на бит»: 1 на бите, до 0 за ENV_MS.
         var env = 1f

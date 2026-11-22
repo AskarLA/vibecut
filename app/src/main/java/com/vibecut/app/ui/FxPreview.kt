@@ -293,6 +293,42 @@ fun FxPreviewCanvas(type: FxType, frame: ImageBitmap?, clock: State<Float>, modi
                     val step = (t * 6f).toInt() / 6f
                     translate((step * 2f - 1f) * w * 0.15f, 0f) { drawFrameCover(img, box) }
                 }
+                FxType.ZOOM_PUNCH -> {
+                    // Удар раз в полцикла: резкий наезд и быстрый спад, со смазом.
+                    val f = exp(-((t * 2f) % 1f) * 7f)
+                    val s = 1f + 0.25f * f
+                    for (k in 3 downTo 1) scale(s * (1f + 0.04f * k * f), box.center) { drawFrameCover(img, box, 0.25f) }
+                    scale(s, box.center) { drawFrameCover(img, box, 0.85f) }
+                }
+                FxType.SHAKE_3D, FxType.TILT_3D -> {
+                    // Наклон в глубину: кадр сжимается по одной оси и чуть поворачивается, вокруг — зеркальные копии.
+                    val tt = t * 2 * PI
+                    val k = if (type == FxType.TILT_3D) 0.25f * wave else (0.12f * sin(tt * 3)).toFloat()
+                    scale(1.08f, box.center) {
+                        rotate(k * 12f, box.center) {
+                            scale(1f - abs(k) * 0.5f, 1f - abs(k) * 0.15f, box.center) {
+                                for (tx in -1..1) translate(tx * w, 0f) { scale(if (tx != 0) -1f else 1f, 1f, box.center) { drawFrameCover(img, box) } }
+                            }
+                        }
+                    }
+                }
+                FxType.GLITCH -> {
+                    // Полосы со сдвигом и разъезд цветов, рисунок меняется 8 раз за цикл.
+                    val slot = (t * 8).toInt()
+                    drawFrameCover(img, box)
+                    for (i in 0 until 6) {
+                        val r = abs((slot * 31 + i * 17) * 7919 % 100) / 100f
+                        val top = box.top + h * ((i / 6f + r * 0.08f).coerceIn(0f, 0.95f))
+                        val band = h * (0.03f + 0.07f * r)
+                        val dx = (if ((slot + i) % 2 == 0) 1f else -1f) * w * (0.05f + 0.2f * r)
+                        clipRect(box.left, top, box.right, top + band) {
+                            translate(dx, 0f) { drawFrameCover(img, box) }
+                            translate(dx + w * 0.03f, 0f) { drawFrameCover(img, box, 0.5f, Color(0xFFFF2A2A), BlendMode.Plus) }
+                        }
+                    }
+                    var y = box.top
+                    while (y < box.bottom) { drawRect(Color.Black.copy(alpha = 0.18f), Offset(box.left, y), Size(w, 1.2f)); y += 3.5f }
+                }
                 FxType.DEPTH_BLUR -> {
                     softBlur(img, box, w * 0.045f)
                     // Резкость на среднем плане, плавно «переезжает» сверху вниз.

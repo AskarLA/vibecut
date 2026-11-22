@@ -34,7 +34,8 @@ class FxFrame(
  */
 fun fxFrameAt(e: ClipEffect, c: Clip, clipMs: Long, clipStartMs: Long, beatsMs: List<Long>, frameAspect: Float = 9f / 16f): FxFrame? {
     if (!e.enabled) return null
-    val v = e.valuesAt(clipMs)
+    // «На бит» — по времени проекта, так же в превью и экспорте.
+    val v = e.valuesAt(clipMs, clipStartMs + clipMs, beatsMs)
     if (e.type != FxType.MOTION_BLUR) return FxFrame(v)
     val shutterMs = (v["amount"] ?: 0f) / 100f * 33f
     val to = c.transformAt(clipMs.coerceAtLeast(0L), clipStartMs, beatsMs)
@@ -145,6 +146,20 @@ uniform vec2 uOff;
 uniform float uRot;
 uniform float uScale;
 uniform float uAspect;
+#elif MODE == 18
+uniform float uScale;
+uniform float uBlur;
+#elif MODE == 19
+uniform float uAmount;
+uniform float uSeed;
+uniform float uBlocks;
+uniform float uRgb;
+uniform float uLines;
+uniform float uAspect;
+#elif MODE == 20
+uniform vec3 uH0;
+uniform vec3 uH1;
+uniform vec3 uH2;
 #elif MODE == 15
 uniform sampler2D uH1;
 uniform sampler2D uH2;
@@ -307,6 +322,37 @@ void main() {
   float cs = cos(uRot), sn = sin(uRot);
   p = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) / uScale;
   c = tap(p / vec2(uAspect, 1.0) + 0.5 + uOff);
+#elif MODE == 18
+  // Зум-удар: наезд от центра и радиальный смаз в сторону наезда.
+  vec2 q = vUv - 0.5;
+  vec4 acc = vec4(0.0);
+  for (int i = 0; i < 16; i++) {
+    float k = (float(i) + 0.5) / 16.0;
+    acc += tap(0.5 + q / (uScale * (1.0 + uBlur * k)));
+  }
+  c = acc / 16.0;
+#elif MODE == 19
+  // Глитч: блоки двух размеров съезжают, каналы разъезжаются по строкам, строки развёртки темнее.
+  vec2 uv = vUv;
+  uv.x += (hash(vec2(floor(gl_FragCoord.y / 2.0), uSeed * 41.0)) - 0.5) * 0.006 * uLines * uAmount;
+  vec2 g1 = floor(vec2(uv.x * 5.0, uv.y * 16.0));
+  if (hash(g1 + uSeed * 13.0) < uBlocks * 0.4) uv.x += (hash(g1 + uSeed * 7.0) - 0.5) * 0.3 * uAmount;
+  vec2 g2 = floor(vec2(uv.x * 13.0, uv.y * 38.0));
+  if (hash(g2 + uSeed * 29.0) < uBlocks * 0.22) uv += (vec2(hash(g2 + 3.1 + uSeed), hash(g2 + 5.7 + uSeed)) - 0.5) * vec2(0.14, 0.04) * uAmount;
+  float sh = uRgb * 0.035 * uAmount * (0.4 + hash(vec2(floor(uv.y * 24.0), uSeed * 17.0)));
+  c = tap(uv);
+  c.r = tap(uv + vec2(sh / uAspect, 0.0)).r;
+  c.b = tap(uv - vec2(sh / uAspect, 0.0)).b;
+  float line = mod(gl_FragCoord.y, 3.0) < 1.0 ? 1.0 : 0.0;
+  c.rgb *= 1.0 - uLines * 0.4 * line * uAmount;
+#elif MODE == 20
+  // 3D-наклон и 3D-тряска: обратная перспектива, за краями — зеркальные копии (без чёрного).
+  vec3 f = vec3(vUv * 2.0 - 1.0, 1.0);
+  float w = dot(uH2, f);
+  vec2 g = vec2(dot(uH0, f), dot(uH1, f)) / max(w, 0.0001);
+  vec2 t = g * 0.5 + 0.5;
+  t = 1.0 - abs(1.0 - mod(t, 2.0));
+  c = texture2D(uTexSampler, t);
 #elif MODE == 15
   // Эхо: текущий кадр и до трёх прошлых с убывающими весами.
   c = (c + texture2D(uH1, vUv) * uW1 + texture2D(uH2, vUv) * uW2 + texture2D(uH3, vUv) * uW3) / (1.0 + uW1 + uW2 + uW3);
@@ -318,6 +364,9 @@ void main() {
 private fun modeOf(t: FxType): Int = when (t) {
     FxType.MOTION_BLUR -> 0
     FxType.SHAKE -> 17
+    FxType.ZOOM_PUNCH -> 18
+    FxType.GLITCH -> 19
+    FxType.SHAKE_3D, FxType.TILT_3D -> 20
     FxType.ZOOM_BLUR -> 1
     FxType.BLUR -> 2
     FxType.GLOW -> 3
@@ -338,6 +387,44 @@ private fun modeOf(t: FxType): Int = when (t) {
     // Эти виды рисуют свои программы (PersonEffect, DepthEffect, SmoothSlowMo), не FxEffects.
     FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR ->
         throw IllegalArgumentException("$t — не шейдер FxEffects")
+}
+
+/**
+ * Обратная перспектива для 3D-наклона и 3D-тряски (9 чисел построчно, NDC исходника): кадр как лист
+ * поворачивается вокруг центра на rz (в плоскости), rx (вперёд-назад), ry (влево-вправо), камера в 3 высотах,
+ * потом увеличивается на zoom и сдвигается на (dx, dy) в NDC.
+ */
+internal fun tiltInverse(rxDeg: Float, ryDeg: Float, rzDeg: Float, dx: Float, dy: Float, zoom: Float, aspect: Float): FloatArray {
+    val cam = 3.0
+    val a = aspect.toDouble()
+    val local = floatArrayOf(-1f, -1f, 1f, -1f, 1f, 1f, -1f, 1f)
+    val dst = FloatArray(8)
+    val rx = Math.toRadians(rxDeg.toDouble())
+    val ry = Math.toRadians(ryDeg.toDouble())
+    val rz = Math.toRadians(rzDeg.toDouble())
+    for (k in 0 until 4) {
+        var x = local[k * 2] * a
+        var y = local[k * 2 + 1].toDouble()
+        var z = 0.0
+        val x1 = x * cos(rz) - y * sin(rz)
+        y = x * sin(rz) + y * cos(rz)
+        x = x1
+        val y2 = y * cos(rx) - z * sin(rx)
+        z = y * sin(rx) + z * cos(rx)
+        y = y2
+        val x3 = x * cos(ry) + z * sin(ry)
+        z = -x * sin(ry) + z * cos(ry)
+        x = x3
+        val p = cam / (cam - z).coerceAtLeast(0.2)
+        dst[k * 2] = (x * p * zoom / a + dx).toFloat()
+        dst[k * 2 + 1] = (y * p * zoom + dy).toFloat()
+    }
+    val m = android.graphics.Matrix()
+    val inv = android.graphics.Matrix()
+    if (!m.setPolyToPoly(local, 0, dst, 0, 4) || !m.invert(inv)) return floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+    val out = FloatArray(9)
+    inv.getValues(out)
+    return out
 }
 
 // ---------- Матрицы для смаза движения (3x3 аффинные, построчно) ----------
@@ -654,9 +741,18 @@ private class FxProgram(
                 // Плавный шум из трёх синусов с «нецелыми» частотами — без повторяющегося рисунка.
                 val t = us / 1_000_000.0 * v("speed").coerceAtLeast(0.5f)
                 fun n(seed: Double) = ((sin(t * 2.1 + seed) + sin(t * 3.7 + seed * 1.7) * 0.6 + sin(t * 6.3 + seed * 2.9) * 0.3) / 1.9).toFloat()
+                // Направление: 0 — во все стороны, 1 — только вертикально, 2 — только горизонтально, 3 — только поворот.
+                val axis = Math.round(v("axis")).coerceIn(0, 3)
+                val ox = if (axis == 0 || axis == 2) n(1.3) * 0.05f * a else 0f
+                val oy = if (axis == 0 || axis == 1) n(7.1) * 0.05f * a else 0f
+                val rot = when (axis) {
+                    0 -> n(4.4) * 0.12f * a * v("rotation") / 100f
+                    3 -> n(4.4) * 0.2f * a * maxOf(v("rotation") / 100f, 0.5f)
+                    else -> 0f
+                }
                 fx.use()
-                fx.setFloatsUniform("uOff", floatArrayOf(n(1.3) * 0.05f * a, n(7.1) * 0.05f * a))
-                fx.setFloatUniform("uRot", n(4.4) * 0.12f * a * v("rotation") / 100f)
+                fx.setFloatsUniform("uOff", floatArrayOf(ox, oy))
+                fx.setFloatUniform("uRot", rot)
                 fx.setFloatUniform("uScale", 1f + 0.12f * a * v("zoom") / 100f)
                 fx.setFloatUniform("uAspect", aspect)
             }
@@ -744,11 +840,60 @@ private class FxProgram(
                     fx.setFloatUniform("uW${k + 1}", if (has) d.pow(k + 1) else 0f)
                 }
             }
+            FxType.ZOOM_PUNCH -> {
+                val a = v("amount") / 100f
+                val z = a * v("zoom") / 100f
+                if (z <= 0.0005f) return false
+                fx.use()
+                fx.setFloatUniform("uScale", 1f + z)
+                fx.setFloatUniform("uBlur", a * v("blur") / 100f * 0.12f)
+            }
+            FxType.GLITCH -> {
+                val a = v("amount") / 100f
+                if (a <= 0f) return false
+                // Новый рисунок сбоя rate раз в секунду; зерно — только от номера ступеньки (детерминированно).
+                val slot = floor(us / 1_000_000.0 * v("rate").coerceAtLeast(1f)).toLong()
+                fx.use()
+                fx.setFloatUniform("uAmount", a)
+                fx.setFloatUniform("uSeed", (Math.floorMod(slot * 7919L + 13L, 997L)).toFloat() / 997f)
+                fx.setFloatUniform("uBlocks", v("blocks") / 100f)
+                fx.setFloatUniform("uRgb", v("rgb") / 100f)
+                fx.setFloatUniform("uLines", v("lines") / 100f)
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.TILT_3D -> {
+                val a = v("amount") / 100f
+                val rx = v("rx") * a
+                val ry = v("ry") * a
+                if (kotlin.math.abs(rx) < 0.05f && kotlin.math.abs(ry) < 0.05f) return false
+                // Небольшой наезд прячет зеркальные края у сильного наклона.
+                val zoom = 1f + 0.35f * (kotlin.math.abs(sin(Math.toRadians(rx.toDouble()))) + kotlin.math.abs(sin(Math.toRadians(ry.toDouble())))).toFloat()
+                setHomography(tiltInverse(rx, ry, 0f, 0f, 0f, zoom, aspect))
+            }
+            FxType.SHAKE_3D -> {
+                val a = v("amount") / 100f
+                if (a <= 0f) return false
+                val t = us / 1_000_000.0 * v("speed").coerceAtLeast(0.5f)
+                fun n(seed: Double) = ((sin(t * 2.1 + seed) + sin(t * 3.7 + seed * 1.7) * 0.6 + sin(t * 6.3 + seed * 2.9) * 0.3) / 1.9).toFloat()
+                val tilt = v("tilt") / 100f
+                setHomography(tiltInverse(
+                    n(2.3) * 14f * tilt * a, n(5.9) * 14f * tilt * a, n(8.7) * 6f * a * v("rotation") / 100f,
+                    n(1.1) * 0.08f * a, n(3.7) * 0.08f * a, 1f + 0.12f * a, aspect,
+                ))
+            }
             FxType.POSTERIZE_TIME -> return false
             FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR -> return false
         }
         fx.setSamplerTexIdUniform("uTexSampler", texId, 0)
         return true
+    }
+
+    /** Строки обратной перспективы для режима 20. */
+    private fun setHomography(m: FloatArray) {
+        fx.use()
+        fx.setFloatsUniform("uH0", floatArrayOf(m[0], m[1], m[2]))
+        fx.setFloatsUniform("uH1", floatArrayOf(m[3], m[4], m[5]))
+        fx.setFloatsUniform("uH2", floatArrayOf(m[6], m[7], m[8]))
     }
 
     override fun release() {

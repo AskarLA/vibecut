@@ -113,7 +113,10 @@ fun composeVideo(
     outW: Int = 1080,
     outH: Int = 1920,
 ): Pair<List<EditedMediaItemSequence>, VideoCompositorSettings> {
-    if (layerSeqs.isEmpty()) {
+    // Маски наложения (шторки, куб, сдвиг) рисуются альфой старого клипа — он должен лежать НАД основной,
+    // как в схеме со слоями. Прежняя схема (основная сверху) годится только для растворений.
+    val masked = dissolve != null && dissolveWindows.any { it.durationMs > 0 && !it.type.fadesOverlay }
+    if (layerSeqs.isEmpty() && !masked) {
         return if (dissolve != null) listOf(main, dissolve) to dissolveCompositorSettings(dissolveWindows, outW, outH)
         else listOf(main) to VideoCompositorSettings.DEFAULT
     }
@@ -144,7 +147,7 @@ fun composeVideo(
                 // Продолжение уходящего клипа лежит НАД основной (там уже входящий клип B):
                 // кадр = a·A + (1 − a)·B, a = dissolveAlpha — та же смесь, что в превью.
                 val w = ws.firstOrNull { ms >= it.startMs && ms < it.startMs + it.durationMs } ?: return HIDDEN
-                val a = Transitions.dissolveAlpha(ms - w.startMs, w.durationMs)
+                val a = Transitions.overlayAlpha(w.type, ms - w.startMs, w.durationMs)
                 return StaticOverlaySettings.Builder().setAlphaScale(a).build()
             }
             return opaque
