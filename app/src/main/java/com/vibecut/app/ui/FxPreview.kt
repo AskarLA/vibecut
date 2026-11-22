@@ -94,7 +94,7 @@ fun rememberClipFrame(uri: Uri?, srcMs: Long): ImageBitmap? {
 }
 
 /** Рисует кадр в box «с обрезкой по краям» (как вписывание в 9:16 без полей). */
-fun DrawScope.drawFrameCover(img: ImageBitmap, box: Rect, alpha: Float = 1f, tint: Color? = null, blend: BlendMode = BlendMode.SrcOver) {
+fun DrawScope.drawFrameCover(img: ImageBitmap, box: Rect, alpha: Float = 1f, tint: Color? = null, blend: BlendMode = BlendMode.SrcOver, filter: ColorFilter? = null) {
     val iw = img.width.toFloat()
     val ih = img.height.toFloat()
     val k = maxOf(box.width / iw, box.height / ih)
@@ -107,7 +107,7 @@ fun DrawScope.drawFrameCover(img: ImageBitmap, box: Rect, alpha: Float = 1f, tin
         dstOffset = IntOffset(box.left.roundToInt(), box.top.roundToInt()),
         dstSize = IntSize(box.width.roundToInt().coerceAtLeast(1), box.height.roundToInt().coerceAtLeast(1)),
         alpha = alpha,
-        colorFilter = tint?.let { ColorFilter.tint(it, BlendMode.Modulate) },
+        colorFilter = filter ?: tint?.let { ColorFilter.tint(it, BlendMode.Modulate) },
         blendMode = blend,
     )
 }
@@ -329,6 +329,10 @@ fun FxPreviewCanvas(type: FxType, frame: ImageBitmap?, clock: State<Float>, modi
                     var y = box.top
                     while (y < box.bottom) { drawRect(Color.Black.copy(alpha = 0.18f), Offset(box.left, y), Size(w, 1.2f)); y += 3.5f }
                 }
+                FxType.TWIRL, FxType.DIR_BLUR, FxType.TILT_SHIFT, FxType.EXPOSURE, FxType.CONTRAST, FxType.BW, FxType.COLOR_POP,
+                FxType.DUOTONE, FxType.HUE_CYCLE, FxType.INVERT, FxType.POSTERIZE, FxType.PIXELATE, FxType.HALFTONE, FxType.SHARPEN,
+                FxType.NEON_EDGES, FxType.SPLIT_SCREEN, FxType.DOUBLE_EXPOSURE, FxType.VHS, FxType.CRT, FxType.FILM_DUST,
+                FxType.LENS_FLARE, FxType.LIGHT_LEAKS, FxType.VIGNETTE -> fxPreviewStyle(type, img, box, t, wave)
                 FxType.DEPTH_BLUR -> {
                     softBlur(img, box, w * 0.045f)
                     // Резкость на среднем плане, плавно «переезжает» сверху вниз.
@@ -347,5 +351,127 @@ private fun DrawScope.softBlur(img: ImageBitmap, box: Rect, d: Float) {
     if (d < 0.5f) return
     for ((dx, dy) in listOf(-d to 0f, d to 0f, 0f to -d, 0f to d, -d to -d, d to d, -d to d, d to -d)) {
         translate(dx, dy) { drawFrameCover(img, box, 0.14f) }
+    }
+}
+
+/** Матрица цвета 4×5 для превью-плиток (строки R, G, B, A). */
+private fun cm(vararg v: Float) = ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(v))
+
+/** Условные превью эффектов стиля и цвета (фаза 3): матрицы цвета, сетки и наложения на кадре клипа. */
+private fun DrawScope.fxPreviewStyle(type: FxType, img: ImageBitmap, box: Rect, t: Float, wave: Float) {
+    val w = box.width
+    val h = box.height
+    when (type) {
+        FxType.EXPOSURE -> { val k = 0.6f + 0.9f * wave; drawFrameCover(img, box, filter = cm(k, 0f, 0f, 0f, 0f, 0f, k, 0f, 0f, 0f, 0f, 0f, k, 0f, 0f, 0f, 0f, 0f, 1f, 0f)) }
+        FxType.CONTRAST -> { val k = 1f + 1.2f * wave; val o = 128f * (1f - k); drawFrameCover(img, box, filter = cm(k, 0f, 0f, 0f, o, 0f, k, 0f, 0f, o, 0f, 0f, k, 0f, o, 0f, 0f, 0f, 1f, 0f)) }
+        FxType.BW -> drawFrameCover(img, box, filter = ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1f - wave) }))
+        FxType.INVERT -> { val k = 1f - 2f * wave; val o = 255f * wave; drawFrameCover(img, box, filter = cm(k, 0f, 0f, 0f, o, 0f, k, 0f, 0f, o, 0f, 0f, k, 0f, o, 0f, 0f, 0f, 1f, 0f)) }
+        FxType.DUOTONE -> {
+            drawFrameCover(img, box, filter = ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(0f) }))
+            drawRect(Color(0xFF7B2CFF), box.topLeft, box.size, blendMode = BlendMode.Multiply)
+            drawRect(Color(0xFFFFB020).copy(alpha = 0.35f), box.topLeft, box.size, blendMode = BlendMode.Screen)
+        }
+        FxType.HUE_CYCLE -> {
+            val a = (t * 2 * PI).toFloat()
+            val c = kotlin.math.cos(a); val s = kotlin.math.sin(a)
+            // Поворот оттенка вокруг серой оси (приближение).
+            val k1 = 0.333f * (1 - c); val k2 = 0.577f * s
+            drawFrameCover(img, box, filter = cm(c + k1, k1 - k2, k1 + k2, 0f, 0f, k1 + k2, c + k1, k1 - k2, 0f, 0f, k1 - k2, k1 + k2, c + k1, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
+        }
+        FxType.COLOR_POP -> {
+            drawFrameCover(img, box, filter = ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(0f) }))
+            drawCircle(Color(0xFFFF2D55).copy(alpha = 0.55f), w * 0.18f, box.center, blendMode = BlendMode.Multiply)
+        }
+        FxType.TWIRL -> {
+            drawFrameCover(img, box)
+            for (k in 1..4) rotate(wave * 40f * k / 4f, box.center) {
+                val r = w * (0.5f - k * 0.09f)
+                val p = Path().apply { addOval(Rect(box.center, r)) }
+                clipPath(p) { drawFrameCover(img, box) }
+            }
+        }
+        FxType.DIR_BLUR -> for (k in -3..3) translate(k * w * 0.02f * wave, 0f) { drawFrameCover(img, box, 0.2f) }
+        FxType.TILT_SHIFT -> {
+            softBlur(img, box, w * 0.04f)
+            val top = box.top + h * (0.3f + 0.2f * wave)
+            clipRect(box.left, top, box.right, top + h * 0.22f) { drawFrameCover(img, box) }
+        }
+        FxType.POSTERIZE, FxType.PIXELATE, FxType.HALFTONE -> {
+            drawFrameCover(img, box)
+            val cell = if (type == FxType.HALFTONE) w / 14f else w / (6f + 8f * (1f - wave))
+            var y = box.top
+            while (y < box.bottom) {
+                var x = box.left
+                while (x < box.right) {
+                    if (type == FxType.HALFTONE) drawCircle(Color.Black.copy(alpha = 0.5f), cell * 0.32f, Offset(x + cell / 2, y + cell / 2))
+                    else drawRect(Color.Black.copy(alpha = 0.18f), Offset(x, y), Size(cell, cell), style = Stroke(1f))
+                    x += cell
+                }
+                y += cell
+            }
+        }
+        FxType.SHARPEN -> {
+            drawFrameCover(img, box)
+            drawFrameCover(img, box, 0.25f * wave, blend = BlendMode.Overlay)
+        }
+        FxType.NEON_EDGES -> {
+            drawFrameCover(img, box, 0.35f)
+            translate(1.5f, 0f) { drawFrameCover(img, box, 0.5f, Color(0xFFFF3CF0), BlendMode.Difference) }
+        }
+        FxType.SPLIT_SCREEN -> {
+            val n = 3
+            for (i in 0 until n) {
+                val top = box.top + h * i / n
+                clipRect(box.left, top + 2f, box.right, top + h / n - 2f) {
+                    translate(0f, (i - 1) * h / n + (i * 0.02f * wave) * h) { scale(1f / n * 2f, box.center) { drawFrameCover(img, box) } }
+                }
+            }
+        }
+        FxType.DOUBLE_EXPOSURE -> {
+            drawFrameCover(img, box)
+            scale(1.35f + 0.1f * wave, box.center) { drawFrameCover(img, box, 0.45f, blend = BlendMode.Screen) }
+        }
+        FxType.VHS, FxType.CRT -> {
+            drawFrameCover(img, box)
+            translate(w * 0.015f, 0f) { drawFrameCover(img, box, 0.35f, Color(0xFFFF2A2A), BlendMode.Plus) }
+            var y = box.top
+            while (y < box.bottom) { drawRect(Color.Black.copy(alpha = 0.22f), Offset(box.left, y), Size(w, 1.2f)); y += 3f }
+            val band = box.top + h * ((t * 1.3f) % 1f)
+            drawRect(Color.White.copy(alpha = 0.18f), Offset(box.left, band), Size(w, h * 0.04f))
+        }
+        FxType.FILM_DUST -> {
+            drawFrameCover(img, box, filter = ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(0.6f) }))
+            var seed = (t * 24).toInt() * 7919 + 7
+            repeat(14) {
+                seed = seed * 1103515245 + 12345
+                val x = box.left + abs(seed % 1000) / 1000f * w
+                seed = seed * 1103515245 + 12345
+                val y = box.top + abs(seed % 1000) / 1000f * h
+                drawCircle(Color.Black.copy(alpha = 0.7f), 1.5f + abs(seed % 3), Offset(x, y))
+            }
+            val sx = box.left + w * (0.3f + 0.4f * abs(((t * 24).toInt() * 37) % 10) / 10f)
+            drawLine(Color.White.copy(alpha = 0.5f), Offset(sx, box.top), Offset(sx + 3f, box.bottom), 1f)
+        }
+        FxType.LENS_FLARE, FxType.LIGHT_LEAKS -> {
+            drawFrameCover(img, box)
+            val c = if (type == FxType.LENS_FLARE) Offset(box.left + w * 0.25f, box.top + h * 0.2f)
+            else Offset(box.left + w * (0.2f + 0.6f * wave), box.top + h * 0.35f)
+            drawRect(
+                androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color(0xFFFFC27A).copy(alpha = 0.9f), Color(0xFFFF6A3A).copy(alpha = 0.3f), Color.Transparent), center = c, radius = h * 0.45f),
+                box.topLeft, box.size, blendMode = BlendMode.Screen
+            )
+            if (type == FxType.LENS_FLARE) {
+                drawLine(Color.White.copy(alpha = 0.7f), Offset(box.left, c.y), Offset(box.right, c.y), 2f)
+                for (k in 1..3) drawCircle(Color(0xFF7FC8FF).copy(alpha = 0.25f), w * 0.04f * k, Offset(box.center.x * 2 - c.x * (k * 0.5f), box.center.y * 2 - c.y * (k * 0.5f)))
+            }
+        }
+        FxType.VIGNETTE -> {
+            drawFrameCover(img, box)
+            drawRect(
+                androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.4f + 0.5f * wave)), center = box.center, radius = h * 0.6f),
+                box.topLeft, box.size
+            )
+        }
+        else -> drawFrameCover(img, box)
     }
 }

@@ -39,6 +39,8 @@ import com.vibecut.app.model.LookState
 import com.vibecut.app.model.Looks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.combinedClickable
 import kotlin.math.roundToInt
 
 /** Высота миниатюры в пикселях: хватает плитке, а CPU-формула на таком растре считается мгновенно. */
@@ -119,6 +121,8 @@ fun LooksPanel(state: LookState, frame: ImageBitmap?, onChange: (LookState) -> U
             }
         }
 
+        LkLutSection(state, frame, onChange)
+
         TxtSlider("Сила", "${(state.amount * 100).roundToInt()}%", state.amount * 100f, 0f..100f, colors) {
             onChange(state.copy(amount = it / 100f))
         }
@@ -168,4 +172,90 @@ private fun LkSlider(
 ) {
     val text = if (ev) "%+.1f EV".format(v) else "${(v * 100).roundToInt()}%"
     TxtSlider(label, text, v, range, colors, onChange)
+}
+
+/**
+ * Свои LUT (.cube): импорт файла и плитки с живым превью. Выбор — лук из одной таблицы
+ * (остальные настройки можно докрутить в «Настроить»). Долгое нажатие — удалить таблицу.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun LkLutSection(state: LookState, frame: ImageBitmap?, onChange: (LookState) -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var luts by remember { mutableStateOf(emptyList<com.vibecut.app.model.LutLibrary.Entry>()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val thumbs = remember(frame) { mutableStateMapOf<String, ImageBitmap>() }
+    LaunchedEffect(Unit) { luts = withContext(Dispatchers.IO) { com.vibecut.app.model.LutLibrary.list(ctx) } }
+    LaunchedEffect(frame, luts) {
+        withContext(Dispatchers.Default) {
+            val base = lkBase(frame)
+            for (e in luts) if (thumbs[e.id] == null) {
+                com.vibecut.app.model.LutLibrary.get(ctx, e.id) ?: continue
+                thumbs[e.id] = Looks.applyCpu(base, LookParams(lut = e.id)).asImageBitmap()
+            }
+        }
+    }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            message = try {
+                val name = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "LUT"
+                }
+                val e = withContext(Dispatchers.IO) { com.vibecut.app.model.LutLibrary.import(ctx, uri, name) }
+                luts = luts + e
+                onChange(LookState("lut:${e.id}", LookParams(lut = e.id), if (state.amount > 0f) state.amount else 1f))
+                "Добавлено: ${e.title}"
+            } catch (t: Throwable) {
+                "Не получилось открыть таблицу: ${t.message}"
+            }
+        }
+    }
+
+    VcSectionTitle("Свои LUT (.cube)", Modifier.padding(top = 4.dp))
+    (listOf<com.vibecut.app.model.LutLibrary.Entry?>(null) + luts).chunked(3).forEach { row ->
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { e ->
+                val shape = RoundedCornerShape(10.dp)
+                if (e == null) {
+                    Box(
+                        Modifier.weight(1f).height(96.dp).clip(shape).background(VC.Card)
+                            .border(1.dp, VC.Lime.copy(alpha = .6f), shape)
+                            .clickable { picker.launch(arrayOf("*/*")) },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("＋ Импорт\n.cube", color = VC.Lime, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+                } else {
+                    val selected = state.params.lut == e.id
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 44.dp).clip(shape).combinedClickable(
+                            onClick = { onChange(LookState("lut:${e.id}", LookParams(lut = e.id), if (state.amount > 0f) state.amount else 1f)) },
+                            onLongClick = {
+                                com.vibecut.app.model.LutLibrary.delete(ctx, e.id)
+                                luts = luts.filter { it.id != e.id }
+                                if (selected) onChange(LookState())
+                                message = "Удалено: ${e.title}"
+                            },
+                        ),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth().height(96.dp).clip(shape).background(VC.Card)
+                                .border(if (selected) 2.dp else 1.dp, if (selected) VC.Lime else VC.Line, shape),
+                        ) {
+                            thumbs[e.id]?.let { Image(it, e.title, Modifier.fillMaxWidth().height(96.dp), contentScale = ContentScale.Crop) }
+                        }
+                        Text(
+                            e.title, color = if (selected) VC.Lime else VC.Fg, fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+    message?.let { VcHint(it) } ?: VcHint("Таблицы из Resolve, Premiere, Lightroom и других: файл .cube. Долгое нажатие — удалить.")
 }

@@ -22,6 +22,7 @@ fun LookParams.toJson(): JSONObject = JSONObject()
     .put("grain", grain.toDouble())
     .put("vignette", vignette.toDouble())
     .put("chroma", chroma.toDouble())
+    .apply { lut?.let { put("lut", it); put("lutAmount", lutAmount.toDouble()) } }
 
 fun lookParamsFromJson(o: JSONObject?): LookParams {
     if (o == null) return LookParams()
@@ -43,6 +44,8 @@ fun lookParamsFromJson(o: JSONObject?): LookParams {
         grain = f("grain", d.grain),
         vignette = f("vignette", d.vignette),
         chroma = f("chroma", d.chroma),
+        lut = o.optString("lut").ifEmpty { null },
+        lutAmount = f("lutAmount", d.lutAmount),
     )
 }
 

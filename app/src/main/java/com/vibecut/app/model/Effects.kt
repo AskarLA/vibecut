@@ -16,7 +16,7 @@ data class FxSpec(
 
 /** Группы эффектов в браузере. */
 enum class FxCategory(val title: String) {
-    CAMERA("Камера"), LIGHT("Свет"), STYLE("Стиль"), DISTORT("Искажения"), TIME("Время"), AI("По человеку"),
+    CAMERA("Камера"), LIGHT("Свет"), COLOR("Цвет"), STYLE("Стиль"), DISTORT("Искажения"), TIME("Время"), AI("По человеку"),
 }
 
 /**
@@ -141,6 +141,10 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
         "Рыбий глаз", "Как Optics Compensation: выпуклость (плюс) или вогнутость (минус)",
         listOf(FxSpec("amount", "Сила", -100f, 100f, 50f, "%"))
     ),
+    TWIRL(
+        "Твирл", "Кадр закручивается воронкой вокруг центра",
+        listOf(FxSpec("amount", "Закрутка", -360f, 360f, 180f, "°"), FxSpec("radius", "Радиус", 10f, 100f, 60f, "%"))
+    ),
     KALEIDA(
         "Калейдоскоп", "Как CC Kaleida: кадр складывается в узор",
         listOf(FxSpec("segments", "Лучей", 2f, 16f, 6f), FxSpec("rotation", "Поворот", 0f, 360f, 0f, "°"))
@@ -156,6 +160,19 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
     BLUR(
         "Размытие", "Мягкое размытие всего кадра",
         listOf(FxSpec("radius", "Радиус", 0f, 100f, 30f))
+    ),
+    DIR_BLUR(
+        "Направленное размытие", "Смаз в одну сторону — как от быстрого движения камеры",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 40f, "%"), FxSpec("angle", "Направление", 0f, 360f, 0f, "°"))
+    ),
+    TILT_SHIFT(
+        "Тилт-шифт", "Резкая полоса, верх и низ размыты — эффект миниатюры",
+        listOf(
+            FxSpec("amount", "Размытие", 0f, 100f, 70f, "%"),
+            FxSpec("focus", "Положение полосы", 0f, 100f, 50f, "%"),
+            FxSpec("width", "Ширина полосы", 5f, 80f, 25f, "%"),
+            FxSpec("saturation", "Сочность", 0f, 100f, 30f, "%"),
+        )
     ),
     GLOW(
         "Свечение", "Как Glow в AE: светлые места светятся",
@@ -214,6 +231,144 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
         "Дёрганость", "Как Posterize Time: видео идёт рывками, с меньшим числом кадров",
         listOf(FxSpec("fps", "Кадров в секунду", 2f, 24f, 8f))
     ),
+    EXPOSURE(
+        "Экспозиция", "Светлее или темнее; «на бит» — пульс яркости",
+        listOf(FxSpec("amount", "Экспозиция", -2f, 2f, 1f, " ст"))
+    ),
+    CONTRAST(
+        "Контраст-удар", "Резкий контраст; «на бит» — удар контраста",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 60f, "%"))
+    ),
+    BW(
+        "Ч/б", "Чёрно-белое изображение с настройкой контраста",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 100f, "%"), FxSpec("contrast", "Контраст", 0f, 100f, 20f, "%"))
+    ),
+    COLOR_POP(
+        "Цветовой акцент", "Остаётся один цвет, остальное — чёрно-белое",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("hue", "Оставить цвет", 0f, 360f, 0f, "°"),
+            FxSpec("range", "Ширина цвета", 5f, 90f, 30f, "°"),
+        )
+    ),
+    DUOTONE(
+        "Дуотон", "Два цвета: тени одним, света другим",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("shadow", "Цвет теней", 0f, 360f, 260f, "°"),
+            FxSpec("light", "Цвет светов", 0f, 360f, 40f, "°"),
+        )
+    ),
+    HUE_CYCLE(
+        "Смена оттенка", "Цвета плывут по кругу",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("speed", "Скорость", 0f, 100f, 30f, "%"),
+            FxSpec("shift", "Сдвиг", 0f, 360f, 0f, "°"),
+        )
+    ),
+    INVERT(
+        "Инверсия", "Негатив; «на бит» — вспышка-инверсия",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 100f, "%"))
+    ),
+    POSTERIZE(
+        "Постеризация", "Мало оттенков — кадр как плакат",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 100f, "%"), FxSpec("levels", "Оттенков", 2f, 16f, 5f))
+    ),
+    PIXELATE(
+        "Пикселизация", "Кадр из крупных пикселей",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 100f, "%"), FxSpec("size", "Размер пикселя", 2f, 100f, 25f, "%"))
+    ),
+    HALFTONE(
+        "Полутон", "Точки, как в печати комиксов",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("size", "Размер точек", 2f, 40f, 10f),
+            FxSpec("angle", "Угол сетки", 0f, 90f, 45f, "°"),
+            FxSpec("color", "Цвет", 0f, 1f, 1f, choices = listOf("Ч/б", "Цветные")),
+        )
+    ),
+    SHARPEN(
+        "Резкость", "Чётче мелкие детали",
+        listOf(FxSpec("amount", "Сила", 0f, 200f, 80f, "%"), FxSpec("radius", "Радиус", 1f, 10f, 2f))
+    ),
+    NEON_EDGES(
+        "Неоновые контуры", "Края светятся неоном, видео темнеет",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("hue", "Цвет", 0f, 360f, 300f, "°"),
+            FxSpec("glow", "Свечение", 0f, 100f, 60f, "%"),
+            FxSpec("keep", "Видео под контуром", 0f, 100f, 20f, "%"),
+        )
+    ),
+    SPLIT_SCREEN(
+        "Сплит-скрин", "Кадр повторяется в клетках, каждая следующая — с задержкой",
+        listOf(
+            FxSpec("cells", "Клеток", 0f, 3f, 2f, choices = listOf("2", "3", "4", "9")),
+            FxSpec("delay", "Задержка клеток", 0f, 3f, 1f, " кадр."),
+            FxSpec("gap", "Рамка", 0f, 20f, 4f),
+        )
+    ),
+    DOUBLE_EXPOSURE(
+        "Двойная экспозиция", "Поверх кадра — он же чуть раньше и крупнее, как наложение плёнок",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 55f, "%"),
+            FxSpec("delay", "Отставание", 1f, 12f, 8f, " кадр."),
+            FxSpec("zoom", "Масштаб второго", 100f, 200f, 135f, "%"),
+        )
+    ),
+    VHS(
+        "VHS", "Кассета: растекание цвета, шум и полосы трекинга",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 70f, "%"),
+            FxSpec("noise", "Шум", 0f, 100f, 50f, "%"),
+            FxSpec("bleed", "Растекание цвета", 0f, 100f, 60f, "%"),
+            FxSpec("tracking", "Полосы трекинга", 0f, 100f, 40f, "%"),
+        )
+    ),
+    CRT(
+        "Кинескоп", "Старый телевизор: строки, маска пикселей и выпуклый экран",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 70f, "%"),
+            FxSpec("lines", "Строки", 0f, 100f, 60f, "%"),
+            FxSpec("curve", "Выпуклость", 0f, 100f, 40f, "%"),
+            FxSpec("mask", "Маска пикселей", 0f, 100f, 50f, "%"),
+        )
+    ),
+    FILM_DUST(
+        "Пыль и царапины", "Старая плёнка: пылинки, царапины и мерцание",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 70f, "%"),
+            FxSpec("dust", "Пыль", 0f, 100f, 60f, "%"),
+            FxSpec("scratches", "Царапины", 0f, 100f, 50f, "%"),
+            FxSpec("flicker", "Мерцание", 0f, 100f, 30f, "%"),
+        )
+    ),
+    LENS_FLARE(
+        "Блик объектива", "Блик от источника света с бликами-призраками",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 80f, "%"),
+            FxSpec("x", "Источник X", 0f, 100f, 25f, "%"),
+            FxSpec("y", "Источник Y", 0f, 100f, 20f, "%"),
+            FxSpec("hue", "Оттенок", 0f, 360f, 35f, "°"),
+        )
+    ),
+    LIGHT_LEAKS(
+        "Засветки", "Тёплые засветки плёнки плывут по кадру",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 70f, "%"),
+            FxSpec("speed", "Скорость", 0f, 100f, 30f, "%"),
+            FxSpec("hue", "Оттенок", 0f, 360f, 25f, "°"),
+        )
+    ),
+    VIGNETTE(
+        "Виньетка", "Края кадра темнее — внимание в центр",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 60f, "%"),
+            FxSpec("size", "Размер", 0f, 100f, 50f, "%"),
+            FxSpec("softness", "Мягкость", 0f, 100f, 50f, "%"),
+        )
+    ),
     GRAIN(
         "Зерно", "Плёночное зерно",
         listOf(FxSpec("amount", "Сила", 0f, 100f, 35f, "%"), FxSpec("size", "Размер", 1f, 4f, 1.5f))
@@ -265,7 +420,11 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             SHAKE, ZOOM_PUNCH, SHAKE_3D, TILT_3D, MOTION_TILE, MOTION_BLUR, ZOOM_BLUR -> FxCategory.CAMERA
             GLOW, DEEP_GLOW, LIGHT_RAYS, FLASH, STROBE -> FxCategory.LIGHT
             RGB_SPLIT, GLITCH, GRAIN, BLUR, TWITCH -> FxCategory.STYLE
-            WAVE_WARP, TURBULENT, FISHEYE, KALEIDA, MIRROR -> FxCategory.DISTORT
+            WAVE_WARP, TURBULENT, FISHEYE, KALEIDA, MIRROR, TWIRL -> FxCategory.DISTORT
+            EXPOSURE, CONTRAST, BW, COLOR_POP, DUOTONE, HUE_CYCLE, INVERT, VIGNETTE -> FxCategory.COLOR
+            NEON_EDGES, LENS_FLARE, LIGHT_LEAKS -> FxCategory.LIGHT
+            DIR_BLUR, TILT_SHIFT, POSTERIZE, PIXELATE, HALFTONE, SHARPEN, SPLIT_SCREEN, DOUBLE_EXPOSURE,
+            VHS, CRT, FILM_DUST -> FxCategory.STYLE
             ECHO, POSTERIZE_TIME, SMOOTH_SLOWMO -> FxCategory.TIME
             BG_BLUR, BG_REMOVE, PERSON_OUTLINE, DEPTH_3D, DEPTH_BLUR -> FxCategory.AI
         }
@@ -276,7 +435,7 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
      */
     val intensityId: String?
         get() = when (this) {
-            MIRROR, POSTERIZE_TIME, MOTION_TILE, SMOOTH_SLOWMO, BG_REMOVE -> null
+            MIRROR, POSTERIZE_TIME, MOTION_TILE, SMOOTH_SLOWMO, BG_REMOVE, SPLIT_SCREEN -> null
             KALEIDA -> "rotation"
             BLUR -> "radius"
             PERSON_OUTLINE -> "glow"

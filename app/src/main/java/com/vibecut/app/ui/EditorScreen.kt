@@ -1380,7 +1380,7 @@ fun EditorScreen(
                             },
                             adjustLayers = adjustLayers,
                             selectedAdjust = selectedAdjust,
-                            adjustTitle = { l -> Looks.PRESETS.firstOrNull { it.id == l.look.presetId }?.title ?: "Свой лук" },
+                            adjustTitle = { l -> Looks.PRESETS.firstOrNull { it.id == l.look.presetId }?.title ?: if (l.look.params.lut != null) "LUT" else "Свой лук" },
                             onAdjustTap = { id ->
                                 player.pause(); selected = -1; selectedText = null; selectedLayer = null
                                 selectedAdjust = if (selectedAdjust == id) null else id

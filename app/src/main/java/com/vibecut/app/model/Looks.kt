@@ -137,6 +137,7 @@ object Looks {
             shadowColor = col(p.shadowColor), highlightColor = col(p.highlightColor), split = p.split * a,
             fade = p.fade * a, bleach = p.bleach * a, diffusion = p.diffusion * a, halation = p.halation * a,
             grain = p.grain * a, vignette = p.vignette * a, chroma = p.chroma * a,
+            lut = p.lut, lutAmount = p.lutAmount * a,
         )
     }
 
@@ -184,6 +185,16 @@ object Looks {
             srcF[i * 3] = ((px[i] shr 16) and 0xFF) / 255f
             srcF[i * 3 + 1] = ((px[i] shr 8) and 0xFF) / 255f
             srcF[i * 3 + 2] = (px[i] and 0xFF) / 255f
+        }
+        // Своя таблица .cube — первой, как в шейдере LookEffect.
+        val lut = p.lut?.let { LutLibrary.cached(it) }
+        if (lut != null && p.lutAmount > 0f) {
+            val c = FloatArray(3)
+            for (i in px.indices) {
+                c[0] = srcF[i * 3]; c[1] = srcF[i * 3 + 1]; c[2] = srcF[i * 3 + 2]
+                lut.apply(c)
+                for (k in 0 until 3) srcF[i * 3 + k] += (c[k] - srcF[i * 3 + k]) * p.lutAmount
+            }
         }
         val useGlow = p.diffusion > 0f || p.halation > 0f
         var bFull = srcF

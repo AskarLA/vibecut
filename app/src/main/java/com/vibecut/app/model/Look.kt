@@ -34,6 +34,10 @@ data class LookParams(
     val vignette: Float = 0f,
     /** Хроматическая аберрация 0..1 (разъезд цвета к краям, как в объективе). */
     val chroma: Float = 0f,
+    /** Своя таблица .cube (id в LutLibrary) или null; применяется первой, до остальных настроек. */
+    val lut: String? = null,
+    /** Сила таблицы 0..1. */
+    val lutAmount: Float = 1f,
 ) {
     val isNeutral: Boolean get() = this == NEUTRAL
 

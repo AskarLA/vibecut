@@ -12,6 +12,7 @@ import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import com.vibecut.app.model.LookParams
 import com.vibecut.app.model.Looks
+import com.vibecut.app.model.LutLibrary
 
 /**
  * Лук (цветовой стиль кадра) одним шейдером. resolve вызывается на КАЖДЫЙ кадр с его presentationTimeUs;
@@ -22,7 +23,7 @@ import com.vibecut.app.model.Looks
 class LookEffect(val resolve: (presentationTimeUs: Long) -> LookParams?) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
         try {
-            LookProgram(resolve, useHdr)
+            LookProgram(context.applicationContext, resolve, useHdr)
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e)
         }
@@ -73,10 +74,27 @@ uniform float uChroma;
 uniform vec2 uRadius;
 uniform vec2 uRes;
 uniform float uSeed;
+uniform sampler2D uLut;
+uniform float uLutSize;
+uniform float uLutAmt;
 
 const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
 
 vec3 tap(vec2 p) { return texture2D(uTexSampler, clamp(p, 0.0, 1.0)).rgb; }
+
+// Таблица .cube: срезы по синему лежат рядом по горизонтали; красный и зелёный интерполирует
+// текстура, синий — смешение двух соседних срезов (как CubeLut.apply на CPU).
+vec3 lutApply(vec3 c) {
+  float n = uLutSize;
+  float b = c.b * (n - 1.0);
+  float b0 = floor(b);
+  float b1 = min(b0 + 1.0, n - 1.0);
+  float x = (c.r * (n - 1.0) + 0.5) / (n * n);
+  float y = (c.g * (n - 1.0) + 0.5) / n;
+  vec3 s0 = texture2D(uLut, vec2(x + b0 / n, y)).rgb;
+  vec3 s1 = texture2D(uLut, vec2(x + b1 / n, y)).rgb;
+  return mix(s0, s1, b - b0);
+}
 
 void main() {
   vec3 c = tap(vUv);
@@ -86,6 +104,7 @@ void main() {
     c.r = tap(vUv + off).r;
     c.b = tap(vUv - off).b;
   }
+  if (uLutAmt > 0.0) c = mix(c, lutApply(clamp(c, 0.0, 1.0)), uLutAmt);
   // Свечения считаем по исходному кадру одним проходом: диск золотого угла, веса гаусса.
   vec3 bF = vec3(0.0);
   vec3 bD = vec3(0.0);
@@ -161,6 +180,7 @@ void main() {
 
 @UnstableApi
 private class LookProgram(
+    private val context: android.content.Context,
     private val resolve: (Long) -> LookParams?,
     useHdr: Boolean,
 ) : BaseGlShaderProgram(useHdr, 1) {
@@ -168,6 +188,10 @@ private class LookProgram(
     private val copy = GlProgram(LOOK_VERTEX, LOOK_COPY)
     private var width = 1
     private var height = 1
+    // Текстура своей таблицы .cube и id, который в ней лежит.
+    private var lutTex = -1
+    private var lutId: String? = null
+    private var lutSize = 0
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth.coerceAtLeast(1)
@@ -181,7 +205,7 @@ private class LookProgram(
             val active = p != null && !p.isNeutral
             val prog = if (active) look else copy
             prog.use()
-            if (active) setUniforms(p!!, presentationTimeUs)
+            if (active) setUniforms(p!!, presentationTimeUs, inputTexId)
             prog.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             prog.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
             prog.bindAttributesAndUniforms()
@@ -192,7 +216,31 @@ private class LookProgram(
         }
     }
 
-    private fun setUniforms(p: LookParams, us: Long) {
+    /** Загружает таблицу id в текстуру (один раз на смену id); false — таблицы нет. */
+    private fun ensureLut(id: String): Boolean {
+        if (id == lutId && lutTex != -1) return true
+        val lut = LutLibrary.get(context, id) ?: return false
+        if (lutTex == -1) lutTex = GlUtil.generateTexture()
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
+        val w = lut.size * lut.size
+        val buf = java.nio.ByteBuffer.allocateDirect(w * lut.size * 4).put(lut.toRgba())
+        buf.position(0)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, lut.size, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        lutId = id
+        lutSize = lut.size
+        return true
+    }
+
+    private fun setUniforms(p: LookParams, us: Long, texId: Int) {
+        val hasLut = p.lut != null && p.lutAmount > 0f && ensureLut(p.lut)
+        look.setSamplerTexIdUniform("uLut", if (hasLut) lutTex else texId, 1)
+        look.setFloatUniform("uLutSize", if (hasLut) lutSize.toFloat() else 2f)
+        look.setFloatUniform("uLutAmt", if (hasLut) p.lutAmount.coerceIn(0f, 1f) else 0f)
         fun ch(c: Int, shift: Int) = ((c shr shift) and 0xFF) / 255f
         val aspect = width.toFloat() / height
         look.setFloatUniform("uExposure", p.exposure)
@@ -222,6 +270,8 @@ private class LookProgram(
         try {
             look.delete()
             copy.delete()
+            if (lutTex != -1) GlUtil.deleteTexture(lutTex)
+            lutTex = -1
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e)
         }

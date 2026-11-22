@@ -160,6 +160,96 @@ uniform float uAspect;
 uniform vec3 uH0;
 uniform vec3 uH1;
 uniform vec3 uH2;
+#elif MODE == 21
+uniform float uAngle;
+uniform float uRadius;
+uniform float uAspect;
+#elif MODE == 22
+uniform vec2 uDir;
+#elif MODE == 23
+uniform vec2 uRadius;
+uniform float uFocus;
+uniform float uHalfW;
+uniform float uSatB;
+#elif MODE == 24
+uniform float uGain;
+#elif MODE == 25
+uniform float uAmount;
+#elif MODE == 26
+uniform float uAmount;
+uniform float uContrast;
+#elif MODE == 27
+uniform float uAmount;
+uniform float uHue;
+uniform float uRange;
+#elif MODE == 28
+uniform float uAmount;
+uniform vec3 uShadowC;
+uniform vec3 uLightC;
+#elif MODE == 29
+uniform float uAmount;
+uniform float uAngle;
+#elif MODE == 30
+uniform float uAmount;
+#elif MODE == 31
+uniform float uAmount;
+uniform float uLevels;
+#elif MODE == 32
+uniform vec2 uPixel;
+#elif MODE == 33
+uniform float uAmount;
+uniform float uCell;
+uniform float uAngle;
+uniform float uColor;
+uniform vec2 uRes;
+#elif MODE == 34
+uniform float uAmount;
+uniform vec2 uStep;
+#elif MODE == 35
+uniform float uAmount;
+uniform vec3 uNeon;
+uniform float uGlow;
+uniform float uKeep;
+uniform vec2 uStep;
+#elif MODE == 36
+uniform vec2 uCellScale;
+#elif MODE == 37
+uniform sampler2D uGhost;
+uniform float uAmount;
+uniform float uZoom;
+#elif MODE == 38
+uniform float uAmount;
+uniform float uNoise;
+uniform float uBleed;
+uniform float uTrack;
+uniform float uSeed;
+uniform float uTime;
+#elif MODE == 39
+uniform float uAmount;
+uniform float uLines;
+uniform float uCurve;
+uniform float uMask;
+#elif MODE == 40
+uniform float uAmount;
+uniform float uDust;
+uniform float uScratch;
+uniform float uFlicker;
+uniform float uSeed;
+uniform float uAspect;
+#elif MODE == 41
+uniform float uAmount;
+uniform vec2 uLight;
+uniform vec3 uTintC;
+uniform float uAspect;
+#elif MODE == 42
+uniform float uAmount;
+uniform float uTime;
+uniform vec3 uTintC;
+uniform float uAspect;
+#elif MODE == 43
+uniform float uAmount;
+uniform float uSize;
+uniform float uSoft;
 #elif MODE == 15
 uniform sampler2D uH1;
 uniform sampler2D uH2;
@@ -171,6 +261,9 @@ uniform float uW3;
 
 #if MODE == 0
 ${FlowEstimator.DECODE_GLSL}
+#endif
+#if MODE == 35
+float lum(vec2 p) { return dot(texture2D(uTexSampler, clamp(p, 0.0, 1.0)).rgb, vec3(0.2126, 0.7152, 0.0722)); }
 #endif
 
 // Выборка с зажимом к краю кадра.
@@ -353,6 +446,202 @@ void main() {
   vec2 t = g * 0.5 + 0.5;
   t = 1.0 - abs(1.0 - mod(t, 2.0));
   c = texture2D(uTexSampler, t);
+#elif MODE == 21
+  // Твирл: поворот тем сильнее, чем ближе к центру.
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  float k = max(0.0, 1.0 - length(p) / uRadius);
+  float a = uAngle * k * k;
+  float cs = cos(a), sn = sin(a);
+  p = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y);
+  c = tap(p / vec2(uAspect, 1.0) + 0.5);
+#elif MODE == 22
+  vec4 acc = vec4(0.0);
+  for (int i = 0; i < 24; i++) {
+    float k = (float(i) + 0.5) / 24.0 - 0.5;
+    acc += tap(vUv + uDir * k);
+  }
+  c = acc / 24.0;
+#elif MODE == 23
+  // Тилт-шифт: резкая полоса, размытие растёт к верху и низу, плюс сочность — «игрушечный» вид.
+  float d = clamp((abs(vUv.y - uFocus) - uHalfW) / 0.25, 0.0, 1.0);
+  if (d > 0.0) {
+    vec4 acc = c;
+    float ws = 1.0;
+    for (int i = 0; i < 32; i++) {
+      float r = sqrt((float(i) + 0.5) / 32.0);
+      float t = float(i) * 2.3999632;
+      float w = exp(-2.0 * r * r);
+      acc += tap(vUv + vec2(cos(t), sin(t)) * r * uRadius * d) * w;
+      ws += w;
+    }
+    c = acc / ws;
+  }
+  float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+  c.rgb = clamp(vec3(l) + (c.rgb - vec3(l)) * (1.0 + uSatB), 0.0, 1.0);
+#elif MODE == 24
+  c.rgb = clamp(c.rgb * uGain, 0.0, 1.0);
+#elif MODE == 25
+  c.rgb = clamp((c.rgb - 0.5) * (1.0 + uAmount * 1.5) + 0.5, 0.0, 1.0);
+#elif MODE == 26
+  float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+  l = clamp((l - 0.5) * (1.0 + uContrast * 1.5) + 0.5, 0.0, 1.0);
+  c.rgb = mix(c.rgb, vec3(l), uAmount);
+#elif MODE == 27
+  // Цветовой акцент: оттенок пикселя рядом с выбранным и цвет насыщенный — оставляем, иначе серое.
+  vec3 q = c.rgb;
+  float mx = max(q.r, max(q.g, q.b));
+  float mn = min(q.r, min(q.g, q.b));
+  float dl = mx - mn;
+  float h = 0.0;
+  if (dl > 0.0001) {
+    if (mx == q.r) h = mod((q.g - q.b) / dl, 6.0);
+    else if (mx == q.g) h = (q.b - q.r) / dl + 2.0;
+    else h = (q.r - q.g) / dl + 4.0;
+    h *= 60.0;
+  }
+  float sat = mx > 0.0 ? dl / mx : 0.0;
+  float dh = abs(h - uHue);
+  dh = min(dh, 360.0 - dh);
+  float keep = (1.0 - smoothstep(uRange, uRange + 15.0, dh)) * smoothstep(0.12, 0.25, sat);
+  float l = dot(q, vec3(0.2126, 0.7152, 0.0722));
+  c.rgb = mix(q, mix(vec3(l), q, keep), uAmount);
+#elif MODE == 28
+  float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+  c.rgb = mix(c.rgb, mix(uShadowC, uLightC, smoothstep(0.05, 0.95, l)), uAmount);
+#elif MODE == 29
+  // Поворот оттенка в YIQ: яркость не меняется.
+  float Y = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+  float I = dot(c.rgb, vec3(0.596, -0.274, -0.322));
+  float Q = dot(c.rgb, vec3(0.211, -0.523, 0.312));
+  float cs = cos(uAngle), sn = sin(uAngle);
+  float I2 = I * cs - Q * sn;
+  float Q2 = I * sn + Q * cs;
+  vec3 r = vec3(Y + 0.956 * I2 + 0.621 * Q2, Y - 0.272 * I2 - 0.647 * Q2, Y - 1.106 * I2 + 1.703 * Q2);
+  c.rgb = mix(c.rgb, clamp(r, 0.0, 1.0), uAmount);
+#elif MODE == 30
+  c.rgb = mix(c.rgb, 1.0 - c.rgb, uAmount);
+#elif MODE == 31
+  vec3 p = floor(c.rgb * (uLevels - 1.0) + 0.5) / (uLevels - 1.0);
+  c.rgb = mix(c.rgb, p, uAmount);
+#elif MODE == 32
+  c = tap((floor(vUv / uPixel) + 0.5) * uPixel);
+#elif MODE == 33
+  // Полутон: повёрнутая сетка, в каждой клетке точка тем больше, чем темнее клетка.
+  vec2 px = gl_FragCoord.xy;
+  float cs = cos(uAngle), sn = sin(uAngle);
+  vec2 rp = vec2(cs * px.x + sn * px.y, -sn * px.x + cs * px.y);
+  vec2 ctr = (floor(rp / uCell) + 0.5) * uCell;
+  vec2 sp = vec2(cs * ctr.x - sn * ctr.y, sn * ctr.x + cs * ctr.y);
+  vec4 s = tap(sp / uRes);
+  float l = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+  float rad = uCell * 0.5 * sqrt(1.0 - l) * 1.3;
+  float ink = 1.0 - smoothstep(rad - 1.0, rad + 1.0, length(rp - ctr));
+  vec3 ht = uColor > 0.5 ? mix(vec3(1.0), s.rgb, ink) : mix(vec3(1.0), vec3(0.05), ink);
+  c.rgb = mix(c.rgb, ht, uAmount);
+#elif MODE == 34
+  vec4 b = (tap(vUv + vec2(uStep.x, 0.0)) + tap(vUv - vec2(uStep.x, 0.0)) + tap(vUv + vec2(0.0, uStep.y)) + tap(vUv - vec2(0.0, uStep.y))) * 0.25;
+  c.rgb = clamp(c.rgb + (c.rgb - b.rgb) * uAmount, 0.0, 1.0);
+#elif MODE == 35
+  // Неоновые контуры: оператор Собеля по яркости на двух масштабах, контур светится цветом.
+  float e = 0.0;
+  for (int s = 1; s <= 2; s++) {
+    vec2 st = uStep * float(s * s);
+    float tl = lum(vUv + vec2(-st.x, st.y)), tc = lum(vUv + vec2(0.0, st.y)), tr = lum(vUv + st);
+    float ml = lum(vUv - vec2(st.x, 0.0)), mr = lum(vUv + vec2(st.x, 0.0));
+    float bl = lum(vUv - st), bc = lum(vUv - vec2(0.0, st.y)), br = lum(vUv + vec2(st.x, -st.y));
+    float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+    float gy = tl + 2.0 * tc + tr - bl - 2.0 * bc - br;
+    e += length(vec2(gx, gy)) * (s == 1 ? 1.0 : uGlow);
+  }
+  e = clamp(e * 1.6, 0.0, 1.0);
+  c.rgb = mix(c.rgb, clamp(c.rgb * uKeep + uNeon * e * 1.4, 0.0, 1.0), uAmount);
+#elif MODE == 36
+  // Клетка сплит-скрина: кадр целиком с обрезкой под пропорцию клетки.
+  c = texture2D(uTexSampler, (vUv - 0.5) * uCellScale + 0.5);
+#elif MODE == 37
+  vec4 g = texture2D(uGhost, (vUv - 0.5) / uZoom + 0.5);
+  c.rgb = 1.0 - (1.0 - c.rgb) * (1.0 - g.rgb * uAmount);
+#elif MODE == 38
+  // VHS: дрожь строк, полоса трекинга, растекание красного и синего, шум.
+  vec2 uv = vUv;
+  float line = floor(gl_FragCoord.y / 2.0);
+  uv.x += (hash(vec2(line, uSeed * 13.0)) - 0.5) * 0.003 * uAmount;
+  float y0 = fract(uTime * 0.12);
+  float band = 1.0 - smoothstep(0.0, 0.04, abs(vUv.y - y0));
+  uv.x += band * (hash(vec2(line, uSeed)) - 0.5) * 0.06 * uTrack * uAmount;
+  vec3 col = tap(uv).rgb;
+  float bl = uBleed * 0.012 * uAmount;
+  col.r = (tap(uv + vec2(bl, 0.0)).r + tap(uv + vec2(bl * 2.0, 0.0)).r + col.r) / 3.0;
+  col.b = (tap(uv - vec2(bl, 0.0)).b + tap(uv - vec2(bl * 2.0, 0.0)).b + col.b) / 3.0;
+  float l = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(col, vec3(l), 0.25 * uAmount);
+  col += (hash(gl_FragCoord.xy + uSeed * 91.0) - 0.5) * 0.18 * uNoise * uAmount;
+  col += band * uTrack * uAmount * 0.25 * hash(gl_FragCoord.xy * 0.5 + uSeed);
+  c.rgb = clamp(col, 0.0, 1.0);
+#elif MODE == 39
+  // Кинескоп: выпуклый экран (углы чёрные), строки, RGB-маска, затемнение к краям.
+  vec2 p = vUv * 2.0 - 1.0;
+  p *= 1.0 + uCurve * 0.12 * dot(p, p) * uAmount;
+  vec2 uv = p * 0.5 + 0.5;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    c = vec4(0.0, 0.0, 0.0, 1.0);
+  } else {
+    vec3 col = tap(uv).rgb;
+    float sl = 0.5 + 0.5 * sin(gl_FragCoord.y * 2.0944);
+    col *= 1.0 - uLines * 0.45 * uAmount * (1.0 - sl);
+    float m = mod(gl_FragCoord.x, 3.0);
+    vec3 mask = m < 1.0 ? vec3(1.0, 0.6, 0.6) : (m < 2.0 ? vec3(0.6, 1.0, 0.6) : vec3(0.6, 0.6, 1.0));
+    col *= mix(vec3(1.0), mask * 1.25, uMask * uAmount);
+    col *= 1.0 - 0.35 * uAmount * smoothstep(0.6, 1.4, length(p));
+    c.rgb = clamp(col, 0.0, 1.0);
+  }
+#elif MODE == 40
+  // Пыль и царапины: рисунок меняется 24 раза в секунду, зерно — только от времени (одинаково везде).
+  vec3 col = c.rgb * (1.0 + (hash(vec2(uSeed, 3.3)) - 0.5) * 0.16 * uFlicker * uAmount);
+  vec2 gsz = vec2(28.0, 50.0);
+  vec2 cell = floor(vUv * gsz);
+  if (hash(cell + uSeed * 17.0) < uDust * 0.12 * uAmount) {
+    vec2 ctr = (cell + vec2(hash(cell + uSeed + 1.3), hash(cell + uSeed + 2.7))) / gsz;
+    float r = 0.0015 + 0.004 * hash(cell + 5.1 + uSeed);
+    float m = 1.0 - smoothstep(r * 0.5, r, length((vUv - ctr) * vec2(uAspect, 1.0)));
+    col = mix(col, hash(cell + 9.7) > 0.7 ? vec3(0.95) : vec3(0.08), m * 0.85);
+  }
+  for (int i = 0; i < 3; i++) {
+    if (hash(vec2(float(i), uSeed * 7.0)) < uScratch * 0.6 * uAmount) {
+      float x = hash(vec2(float(i) + 4.0, uSeed));
+      float w = 0.0008 + 0.0012 * hash(vec2(float(i), 11.0 + uSeed));
+      float dx = abs(vUv.x - x - 0.01 * sin(vUv.y * 9.0 + float(i)));
+      col = mix(col, vec3(0.9), (1.0 - smoothstep(w * 0.5, w, dx)) * 0.6);
+    }
+  }
+  c.rgb = clamp(col, 0.0, 1.0);
+#elif MODE == 41
+  // Блик: ядро, ореол, горизонтальный луч, призраки на линии через центр и кольцо.
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  vec2 L = (uLight - 0.5) * vec2(uAspect, 1.0);
+  vec2 d = p - L;
+  vec3 f = uTintC * exp(-dot(d, d) * 60.0) * 1.2 + uTintC * exp(-dot(d, d) * 6.0) * 0.25;
+  f += vec3(1.0, 0.9, 0.8) * exp(-d.y * d.y * 2500.0) * exp(-abs(d.x) * 3.0) * 0.6;
+  for (int i = 0; i < 4; i++) {
+    float t = 0.4 + float(i) * 0.35;
+    vec2 gp = L * (1.0 - 2.0 * t);
+    float r = 0.03 + 0.03 * float(i);
+    vec3 gc = mix(uTintC, vec3(0.4, 0.7, 1.0), float(i) / 3.0);
+    f += gc * (1.0 - smoothstep(r * 0.7, r, length(p - gp))) * 0.18;
+  }
+  f += uTintC * (1.0 - smoothstep(0.0, 0.02, abs(length(d) - 0.35))) * 0.15;
+  c.rgb = 1.0 - (1.0 - c.rgb) * (1.0 - clamp(f * uAmount, 0.0, 1.0));
+#elif MODE == 42
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  vec2 a = vec2(sin(uTime * 0.7) * 0.6, cos(uTime * 0.5) * 0.4 + 0.2);
+  vec2 b = vec2(cos(uTime * 0.43 + 1.7) * 0.7, sin(uTime * 0.61 + 0.4) * 0.5 - 0.2);
+  vec3 lc = uTintC * exp(-dot(p - a, p - a) * 4.0) + mix(uTintC, vec3(1.0, 0.3, 0.4), 0.5) * exp(-dot(p - b, p - b) * 6.0);
+  c.rgb = 1.0 - (1.0 - c.rgb) * (1.0 - clamp(lc * uAmount * 1.4, 0.0, 1.0));
+#elif MODE == 43
+  float d = length((vUv - 0.5) * 2.0);
+  float inner = mix(1.2, 0.2, uSize);
+  float outer = inner + mix(0.15, 1.2, uSoft);
+  c.rgb *= 1.0 - uAmount * smoothstep(inner, outer, d);
 #elif MODE == 15
   // Эхо: текущий кадр и до трёх прошлых с убывающими весами.
   c = (c + texture2D(uH1, vUv) * uW1 + texture2D(uH2, vUv) * uW2 + texture2D(uH3, vUv) * uW3) / (1.0 + uW1 + uW2 + uW3);
@@ -367,6 +656,29 @@ private fun modeOf(t: FxType): Int = when (t) {
     FxType.ZOOM_PUNCH -> 18
     FxType.GLITCH -> 19
     FxType.SHAKE_3D, FxType.TILT_3D -> 20
+    FxType.TWIRL -> 21
+    FxType.DIR_BLUR -> 22
+    FxType.TILT_SHIFT -> 23
+    FxType.EXPOSURE -> 24
+    FxType.CONTRAST -> 25
+    FxType.BW -> 26
+    FxType.COLOR_POP -> 27
+    FxType.DUOTONE -> 28
+    FxType.HUE_CYCLE -> 29
+    FxType.INVERT -> 30
+    FxType.POSTERIZE -> 31
+    FxType.PIXELATE -> 32
+    FxType.HALFTONE -> 33
+    FxType.SHARPEN -> 34
+    FxType.NEON_EDGES -> 35
+    FxType.SPLIT_SCREEN -> 36
+    FxType.DOUBLE_EXPOSURE -> 37
+    FxType.VHS -> 38
+    FxType.CRT -> 39
+    FxType.FILM_DUST -> 40
+    FxType.LENS_FLARE -> 41
+    FxType.LIGHT_LEAKS -> 42
+    FxType.VIGNETTE -> 43
     FxType.ZOOM_BLUR -> 1
     FxType.BLUR -> 2
     FxType.GLOW -> 3
@@ -425,6 +737,16 @@ internal fun tiltInverse(rxDeg: Float, ryDeg: Float, rzDeg: Float, dx: Float, dy
     val out = FloatArray(9)
     inv.getValues(out)
     return out
+}
+
+/** Сколько прошлых кадров держит кольцо: сплит-скрин — до 8 клеток × 3 кадра, двойная экспозиция — до 12. */
+private const val SPLIT_RING = 25
+private const val DOUBLE_RING = 13
+
+/** Цвет по оттенку (градусы), насыщенности и яркости — для дуотона, неона, блика. */
+private fun hueRgb(hue: Float, s: Float, v: Float): FloatArray {
+    val c = android.graphics.Color.HSVToColor(floatArrayOf(((hue % 360f) + 360f) % 360f, s, v))
+    return floatArrayOf(android.graphics.Color.red(c) / 255f, android.graphics.Color.green(c) / 255f, android.graphics.Color.blue(c) / 255f)
 }
 
 // ---------- Матрицы для смаза движения (3x3 аффинные, построчно) ----------
@@ -532,6 +854,15 @@ private class FxProgram(
             }
             val frame = resolve(presentationTimeUs)
             if (type == FxType.POSTERIZE_TIME) { drawPosterize(frame, inputTexId, presentationTimeUs) { restoreTarget() }; return }
+            // Сплит-скрин и двойная экспозиция берут прошлые кадры: после перемотки история начинается заново.
+            if (type == FxType.SPLIT_SCREEN || type == FxType.DOUBLE_EXPOSURE) {
+                if (presentationTimeUs <= ringTimeUs || presentationTimeUs - ringTimeUs > 150_000L) ringCount = 0
+            }
+            if (type == FxType.SPLIT_SCREEN) {
+                drawSplit(frame, inputTexId, savedFbo[0], savedVp)
+                if (frame != null) { pushRing(inputTexId, presentationTimeUs, SPLIT_RING); restoreTarget() }
+                return
+            }
             // Эхо: после перемотки или паузы прошлые кадры уже не «прошлые» — начинаем шлейф заново.
             if (type == FxType.ECHO && (presentationTimeUs <= historyTimeUs || presentationTimeUs - historyTimeUs > 150_000L)) historyCount = 0
             flowAmt = 0f
@@ -556,9 +887,111 @@ private class FxProgram(
                 pushHistory(inputTexId, presentationTimeUs)
                 restoreTarget()
             }
+            if (type == FxType.DOUBLE_EXPOSURE && frame != null) {
+                pushRing(inputTexId, presentationTimeUs, DOUBLE_RING)
+                restoreTarget()
+            }
         } catch (e: Exception) {
             throw VideoFrameProcessingException.from(e, presentationTimeUs)
         }
+    }
+
+    // ---- Кольцо прошлых кадров (сплит-скрин, двойная экспозиция) — уменьшенные копии, длинная сторона до 960 ----
+    private val ring = ArrayList<IntArray>()
+    private var ringHead = -1
+    private var ringCount = 0
+    private var ringTimeUs = Long.MIN_VALUE
+
+    private fun ringSize(): Pair<Int, Int> {
+        val k = minOf(1f, 960f / maxOf(width, height))
+        return Pair((width * k).toInt().coerceAtLeast(2), (height * k).toInt().coerceAtLeast(2))
+    }
+
+    /** Текущий входной кадр — в кольцо (самый новый). */
+    private fun pushRing(inputTexId: Int, us: Long, capacity: Int) {
+        val (rw, rh) = ringSize()
+        if (ring.any { it[2] != rw || it[3] != rh }) { ring.forEach { deleteTarget(it) }; ring.clear(); ringCount = 0; ringHead = -1 }
+        if (ring.size < capacity) {
+            val t = IntArray(1); val f = IntArray(1)
+            GLES20.glGenTextures(1, t, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, rw, rh, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glGenFramebuffers(1, f, 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, f[0])
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, t[0], 0)
+            ring.add(intArrayOf(t[0], f[0], rw, rh))
+        }
+        ringHead = (ringHead + 1) % ring.size
+        val slot = ring[ringHead]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, slot[1])
+        GLES20.glViewport(0, 0, rw, rh)
+        copy.use()
+        copy.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+        copy.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+        copy.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GlUtil.checkGlError()
+        ringCount = (ringCount + 1).coerceAtMost(ring.size)
+        ringTimeUs = us
+    }
+
+    /** Текстура кадра k кадров назад (0 — текущий вход); нет столько истории — самый старый из имеющихся. */
+    private fun frameAgo(k: Int, inputTexId: Int): Int {
+        if (k <= 0 || ringCount == 0) return inputTexId
+        val back = minOf(k - 1, ringCount - 1)
+        return ring[Math.floorMod(ringHead - back, ring.size)][0]
+    }
+
+    /**
+     * Сплит-скрин: каждая клетка — отдельный проход в свой прямоугольник выхода (кадр с обрезкой под клетку),
+     * клетка i показывает кадр i·delay кадров назад. Между клетками — чёрная рамка.
+     */
+    private fun drawSplit(frame: FxFrame?, inputTexId: Int, fbo: Int, vp: IntArray) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+        if (frame == null) {
+            GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
+            copy.use()
+            copy.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            copy.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+            copy.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GlUtil.checkGlError()
+            return
+        }
+        val n = intArrayOf(2, 3, 4, 9)[Math.round(frame.values["cells"] ?: 2f).coerceIn(0, 3)]
+        val cols = if (n == 4) 2 else if (n == 9) 3 else 1
+        val rows = n / cols
+        val delay = Math.round(frame.values["delay"] ?: 1f).coerceIn(0, 3)
+        val gap = ((frame.values["gap"] ?: 4f) / 1080f * vp[3]).toInt()
+        GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        val fa = vp[2].toFloat() / vp[3]
+        for (i in 0 until n) {
+            val col = i % cols
+            val row = i / cols
+            val x0 = vp[0] + vp[2] * col / cols + gap / 2
+            val x1 = vp[0] + vp[2] * (col + 1) / cols - gap / 2
+            // Клетка 0 — сверху: в GL ось y снизу вверх.
+            val y1 = vp[1] + vp[3] - vp[3] * row / rows - gap / 2
+            val y0 = vp[1] + vp[3] - vp[3] * (row + 1) / rows + gap / 2
+            val cw = (x1 - x0).coerceAtLeast(1)
+            val ch = (y1 - y0).coerceAtLeast(1)
+            GLES20.glViewport(x0, y0, cw, ch)
+            val ca = cw.toFloat() / ch
+            fx.use()
+            fx.setSamplerTexIdUniform("uTexSampler", frameAgo(i * delay, inputTexId), 0)
+            fx.setFloatsUniform("uCellScale", if (ca < fa) floatArrayOf(ca / fa, 1f) else floatArrayOf(1f, fa / ca))
+            fx.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), 4)
+            fx.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GlUtil.checkGlError()
+        }
+        GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
     }
 
     /** Своя текстура размера кадра с FBO: [текстура, FBO]. */
@@ -881,6 +1314,164 @@ private class FxProgram(
                     n(1.1) * 0.08f * a, n(3.7) * 0.08f * a, 1f + 0.12f * a, aspect,
                 ))
             }
+            FxType.TWIRL -> {
+                if (v("amount") == 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAngle", Math.toRadians(v("amount").toDouble()).toFloat())
+                fx.setFloatUniform("uRadius", (v("radius") / 100f * 0.5f * kotlin.math.hypot(aspect, 1f)).coerceAtLeast(0.01f))
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.DIR_BLUR -> {
+                if (v("amount") <= 0f) return false
+                val ang = Math.toRadians(v("angle").toDouble())
+                val r = v("amount") / 100f * 0.12f
+                fx.use()
+                fx.setFloatsUniform("uDir", floatArrayOf(cos(ang).toFloat() * r / aspect, sin(ang).toFloat() * r))
+            }
+            FxType.TILT_SHIFT -> {
+                if (v("amount") <= 0f && v("saturation") <= 0f) return false
+                fx.use()
+                fx.setFloatsUniform("uRadius", toUv(v("amount") / 100f * 0.04f))
+                fx.setFloatUniform("uFocus", 1f - v("focus") / 100f)
+                fx.setFloatUniform("uHalfW", v("width") / 200f)
+                fx.setFloatUniform("uSatB", v("saturation") / 100f * 0.8f)
+            }
+            FxType.EXPOSURE -> {
+                if (v("amount") == 0f) return false
+                fx.use()
+                fx.setFloatUniform("uGain", 2f.pow(v("amount")))
+            }
+            FxType.CONTRAST, FxType.INVERT -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+            }
+            FxType.BW -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uContrast", v("contrast") / 100f)
+            }
+            FxType.COLOR_POP -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uHue", v("hue"))
+                fx.setFloatUniform("uRange", v("range"))
+            }
+            FxType.DUOTONE -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatsUniform("uShadowC", hueRgb(v("shadow"), 0.85f, 0.35f))
+                fx.setFloatsUniform("uLightC", hueRgb(v("light"), 0.45f, 1f))
+            }
+            FxType.HUE_CYCLE -> {
+                if (v("amount") <= 0f) return false
+                val turns = us / 1_000_000.0 * v("speed") / 100.0 * 0.5
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uAngle", ((turns * 2 * PI + Math.toRadians(v("shift").toDouble())) % (2 * PI)).toFloat())
+            }
+            FxType.POSTERIZE -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uLevels", Math.round(v("levels")).coerceIn(2, 16).toFloat())
+            }
+            FxType.PIXELATE -> {
+                // Размер пикселя: 100 % — десятая часть высоты кадра; сила уменьшает размер.
+                val px = v("size") / 100f * v("amount") / 100f * 0.1f
+                if (px * height < 1.5f) return false
+                fx.use()
+                fx.setFloatsUniform("uPixel", floatArrayOf(px / aspect, px))
+            }
+            FxType.HALFTONE -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uCell", (v("size") * height / 1080f).coerceAtLeast(2f))
+                fx.setFloatUniform("uAngle", Math.toRadians(v("angle").toDouble()).toFloat())
+                fx.setFloatUniform("uColor", if (v("color") >= 0.5f) 1f else 0f)
+                fx.setFloatsUniform("uRes", floatArrayOf(width.toFloat(), height.toFloat()))
+            }
+            FxType.SHARPEN -> {
+                if (v("amount") <= 0f) return false
+                val px = v("radius") * height / 1080f
+                fx.use()
+                fx.setFloatUniform("uAmount", v("amount") / 100f * 1.5f)
+                fx.setFloatsUniform("uStep", floatArrayOf(px / width, px / height))
+            }
+            FxType.NEON_EDGES -> {
+                if (v("amount") <= 0f) return false
+                val px = 1.5f * height / 1080f
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatsUniform("uNeon", hueRgb(v("hue"), 0.9f, 1f))
+                fx.setFloatUniform("uGlow", v("glow") / 100f)
+                fx.setFloatUniform("uKeep", v("keep") / 100f)
+                fx.setFloatsUniform("uStep", floatArrayOf(px / width, px / height))
+            }
+            FxType.SPLIT_SCREEN -> return false // рисует drawSplit
+            FxType.DOUBLE_EXPOSURE -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setSamplerTexIdUniform("uGhost", frameAgo(Math.round(v("delay")).coerceIn(1, DOUBLE_RING - 1), texId), 1)
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uZoom", (v("zoom") / 100f).coerceAtLeast(1f))
+            }
+            FxType.VHS -> {
+                if (v("amount") <= 0f) return false
+                val t = us / 1_000_000.0
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uNoise", v("noise") / 100f)
+                fx.setFloatUniform("uBleed", v("bleed") / 100f)
+                fx.setFloatUniform("uTrack", v("tracking") / 100f)
+                fx.setFloatUniform("uSeed", (Math.floorMod((t * 30).toLong(), 997L)).toFloat() / 997f)
+                fx.setFloatUniform("uTime", (t % 1000.0).toFloat())
+            }
+            FxType.CRT -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uLines", v("lines") / 100f)
+                fx.setFloatUniform("uCurve", v("curve") / 100f)
+                fx.setFloatUniform("uMask", v("mask") / 100f)
+            }
+            FxType.FILM_DUST -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uDust", v("dust") / 100f)
+                fx.setFloatUniform("uScratch", v("scratches") / 100f)
+                fx.setFloatUniform("uFlicker", v("flicker") / 100f)
+                fx.setFloatUniform("uSeed", (Math.floorMod(floor(us / 1_000_000.0 * 24).toLong(), 997L)).toFloat() / 997f)
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.LENS_FLARE -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatsUniform("uLight", floatArrayOf(v("x") / 100f, 1f - v("y") / 100f))
+                fx.setFloatsUniform("uTintC", hueRgb(v("hue"), 0.55f, 1f))
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.LIGHT_LEAKS -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uTime", (us / 1_000_000.0 * (0.2 + v("speed") / 100.0 * 2.0) % 1000.0).toFloat())
+                fx.setFloatsUniform("uTintC", hueRgb(v("hue"), 0.75f, 1f))
+                fx.setFloatUniform("uAspect", aspect)
+            }
+            FxType.VIGNETTE -> {
+                if (v("amount") <= 0f) return false
+                fx.use()
+                fx.setFloatUniform("uAmount", (v("amount") / 100f).coerceAtMost(1f))
+                fx.setFloatUniform("uSize", v("size") / 100f)
+                fx.setFloatUniform("uSoft", v("softness") / 100f)
+            }
             FxType.POSTERIZE_TIME -> return false
             FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR -> return false
         }
@@ -910,6 +1501,8 @@ private class FxProgram(
             }
             history.forEach { deleteTarget(it) }
             history.clear()
+            ring.forEach { deleteTarget(it) }
+            ring.clear()
             hold?.let { deleteTarget(it) }
             hold = null
         } catch (e: Exception) {
