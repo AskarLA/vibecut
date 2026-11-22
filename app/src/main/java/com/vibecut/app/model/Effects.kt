@@ -25,6 +25,16 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             FxSpec("zoom", "Запас по краям", 0f, 100f, 60f, "%"),
         )
     ),
+    MOTION_TILE(
+        "Плитка", "Как Motion Tile: кадр повторяется вокруг себя — отъезд, тряска и поворот без чёрных краёв",
+        listOf(
+            FxSpec("width", "Ширина плитки", 10f, 100f, 100f, "%"),
+            FxSpec("height", "Высота плитки", 10f, 100f, 100f, "%"),
+            FxSpec("output", "Размер вывода", 100f, 500f, 300f, "%"),
+            FxSpec("mirror", "Зеркальные края", 0f, 1f, 1f),
+            FxSpec("phase", "Сдвиг плиток", 0f, 100f, 0f, "%"),
+        )
+    ),
     MOTION_BLUR(
         "Смаз движения", "Как RSMB: смазывает движение — тряску, зум, ключи и то, что движется в кадре",
         listOf(
@@ -168,6 +178,7 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             SMOOTH_SLOWMO -> FxKind.SLOWMO
             BG_BLUR, BG_REMOVE, PERSON_OUTLINE -> FxKind.PERSON
             DEPTH_3D, DEPTH_BLUR -> FxKind.DEPTH
+            MOTION_TILE -> FxKind.TILE
             else -> FxKind.SHADER
         }
 
@@ -176,8 +187,11 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
     val isShader: Boolean get() = kind == FxKind.SHADER
 }
 
-/** Движок эффекта: SHADER — FxEffects; PERSON — маска человека (MediaPipe); DEPTH — карта глубины; SLOWMO — дорисовка кадров. */
-enum class FxKind { SHADER, PERSON, DEPTH, SLOWMO }
+/**
+ * Движок эффекта: SHADER — FxEffects; PERSON — маска человека (MediaPipe); DEPTH — карта глубины; SLOWMO — дорисовка кадров;
+ * TILE — «Плитка»: заменяет шаг вписывания и движения (TileTransformEffect), поэтому всегда раньше движения.
+ */
+enum class FxKind { SHADER, PERSON, DEPTH, SLOWMO, TILE }
 
 /** Эффект на клипе. */
 data class ClipEffect(

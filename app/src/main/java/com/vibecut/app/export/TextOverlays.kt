@@ -99,7 +99,7 @@ fun textLayerBounds(l: TextLayer, width: Int, height: Int, timeMs: Long? = null)
     val pad = if (l.boxEnabled) l.boxPadding * b.paint.textSize else 0f
     val s = kf.scale.coerceAtLeast(0.001f)
     val hw = (b.w / 2 + pad) * s
-    val hh = (b.h / 2 + pad) * s
+    val hh = (b.h / 2 + pad) * s * kf.sy
     val a = Math.toRadians((l.rotation + kf.rotation).toDouble())
     val ex = abs(cos(a)).toFloat() * hw + abs(sin(a)).toFloat() * hh
     val ey = abs(sin(a)).toFloat() * hw + abs(cos(a)).toFloat() * hh
@@ -194,9 +194,10 @@ private fun drawLayer(canvas: Canvas, width: Int, height: Int, layer: TextLayer,
         if (l.animOut != TextAnim.NONE && l.animOutMs > 0)
             applyAnim(l.animOut, ((dur - local).toFloat() / l.animOutMs).coerceIn(0f, 1f), st)
     }
-    val alpha = (l.opacity * st.alpha).coerceIn(0f, 1f)
+    val kf0 = keyAt(l, timeMs)
+    val alpha = (l.opacity * st.alpha * kf0.opacity).coerceIn(0f, 1f)
     if (alpha <= 0.002f) return
-    val kf = keyAt(l, timeMs)
+    val kf = kf0
     val b = buildBlock(l, width, height)
     val p = b.paint
     val size = p.textSize
@@ -210,7 +211,7 @@ private fun drawLayer(canvas: Canvas, width: Int, height: Int, layer: TextLayer,
     else canvas.save()
     canvas.translate(cx, cy)
     canvas.rotate(l.rotation + kf.rotation)
-    canvas.scale(scale, scale)
+    canvas.scale(scale, scale * kf.sy)
     canvas.translate(-b.w / 2, -b.h / 2)
 
     // Плашка за текстом.

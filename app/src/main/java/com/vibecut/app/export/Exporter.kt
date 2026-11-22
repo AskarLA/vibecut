@@ -2,6 +2,7 @@ package com.vibecut.app.export
 
 import com.vibecut.app.model.Looks
 import com.vibecut.app.model.AdjustLayers
+import com.vibecut.app.model.KProp
 import com.vibecut.app.model.AdjustLayer
 import com.vibecut.app.model.LookState
 import com.vibecut.app.model.FrameFormats
@@ -133,20 +134,30 @@ class Exporter(private val context: Context) {
                         val ms = clipMs(us)
                         DepthFrame(DepthMaps.depthAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms), ms)
                     })
-                    FxKind.SLOWMO -> Unit
+                    FxKind.SLOWMO, FxKind.TILE -> Unit
                 }
                 // Шейдер перехода — после эффектов клипа, на том же исходном кадре, что и в превью.
                 if (hasTr) add(TransitionGlEffect { us -> Transitions.frame(clips, i, clipMs(us)).takeUnless { it.shaderIdle } })
                 // Вертикальный кадр 9:16; клипы другой формы вписываются с полями.
-                add(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT))
+                // «Плитка»: вписывание, движение и повтор кадра вокруг себя — одним шейдером, раньше всего
+                // остального движения (как в After Effects: Motion Tile стоит до трансформации).
+                val tiled = c.effects.any { it.type == FxType.MOTION_TILE && it.enabled }
+                if (tiled) add(TileTransformEffect(format.aspect, outW, outH) { us ->
+                    val ms = clipMs(us)
+                    tileOf(c.effects, ms, c.transformAt(ms, starts[i], beatsMs) + Transitions.frame(clips, i, ms).move)
+                })
+                else add(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT))
                 // Ключевые кадры и тряска двигают уже готовый кадр 9:16 — как в превью.
                 // Media3 передаёт время от начала всего ролика (проверено MotionExportTest),
                 // поэтому вычитаем начало клипа, чтобы получить время внутри клипа.
                 // Движение клипа + движение перехода на стыке.
-                if (c.hasMotion || hasTr) add(transformEffect { us ->
+                if (!tiled && (c.hasMotion || hasTr)) add(transformEffect { us ->
                     val ms = clipMs(us)
                     c.transformAt(ms, starts[i], beatsMs) + Transitions.frame(clips, i, ms).move
                 })
+                // Прозрачность по ключам: на главной дорожке кадр уходит в чёрный (под ним ничего нет),
+                // как в превью, где плеер становится прозрачным над чёрным фоном.
+                if (c.keyframes.any { it.has(KProp.OPACITY) && it.t.opacity < 0.999f }) add(opacityEffect { us -> c.transformAt(clipMs(us), starts[i], beatsMs).opacity })
                 // Водяной знак — после движения, чтобы он не трясся вместе с кадром.
                 // Цветокор после движения: виньетка остаётся по краям кадра, а не трясётся вместе с ним.
                 // Эффекты создаём на каждый клип — LUT держит свою GL-текстуру, делить один объект нельзя.

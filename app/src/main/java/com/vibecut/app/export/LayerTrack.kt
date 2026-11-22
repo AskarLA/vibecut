@@ -135,8 +135,10 @@ fun composeVideo(
                 // Вход 0 — верхний ряд.
                 val row = rows.getOrNull(n - 1 - inputId) ?: return HIDDEN
                 val l = layers.firstOrNull { it.row == row && it.activeAt(ms) } ?: return HIDDEN
-                return if (l.opacity >= 1f) opaque
-                else StaticOverlaySettings.Builder().setAlphaScale(l.opacity.coerceIn(0f, 1f)).build()
+                // Прозрачность слоя × прозрачность по ключам — так же, как в превью (LayerPreview).
+                val a = (l.opacity * l.transformAt((ms - l.atMs).coerceAtLeast(0L)).opacity).coerceIn(0f, 1f)
+                return if (a >= 1f) opaque
+                else StaticOverlaySettings.Builder().setAlphaScale(a).build()
             }
             if (inputId == dissolveIdx) {
                 // Продолжение уходящего клипа лежит НАД основной (там уже входящий клип B):

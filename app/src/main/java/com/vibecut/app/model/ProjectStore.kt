@@ -242,12 +242,7 @@ class ProjectStore(context: Context) {
         if (c.row != 0) put("row", c.row)
         if (c.transform != Transform.IDENTITY) put("transform", transformToJson(c.transform))
         if (c.keyframes.isNotEmpty()) put("keyframes", JSONArray().also { a ->
-            c.keyframes.forEach { k ->
-                a.put(transformToJson(k.t).apply {
-                    put("timeMs", k.timeMs)
-                    if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
-                })
-            }
+            c.keyframes.forEach { k -> a.put(keyframeToJson(k)) }
         })
         if (c.opacity != 1f) put("opacity", c.opacity.toDouble())
         if (c.volume != 0f) put("volume", c.volume.toDouble())
@@ -256,11 +251,27 @@ class ProjectStore(context: Context) {
     private fun transformToJson(t: Transform) = JSONObject().apply {
         put("x", t.x.toDouble()); put("y", t.y.toDouble())
         put("scale", t.scale.toDouble()); put("rotation", t.rotation.toDouble())
+        if (t.sy != 1f) put("sy", t.sy.toDouble())
+        if (t.opacity != 1f) put("opacity", t.opacity.toDouble())
     }
+
+    /** Ключ: положение + время + кривая; маска — только если ключ задаёт не все свойства. */
+    private fun keyframeToJson(k: Keyframe) = transformToJson(k.t).apply {
+        put("timeMs", k.timeMs)
+        if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
+        if (k.mask != KProp.ALL) put("mask", k.mask)
+    }
+
+    private fun keyframeFromJson(k: JSONObject) = Keyframe(
+        k.getLong("timeMs"), transformFromJson(k),
+        k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
+        k.optInt("mask", KProp.ALL).takeIf { it in 1..KProp.ALL } ?: KProp.ALL,
+    )
 
     private fun transformFromJson(o: JSONObject) = Transform(
         o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(),
         o.optDouble("scale", 1.0).toFloat(), o.optDouble("rotation", 0.0).toFloat(),
+        o.optDouble("sy", 1.0).toFloat(), o.optDouble("opacity", 1.0).toFloat(),
     )
 
     private fun overlayFromJson(o: JSONObject): OverlayClip {
@@ -274,12 +285,7 @@ class ProjectStore(context: Context) {
             atMs = o.optLong("atMs", 0L),
             row = o.optInt("row", 0).coerceIn(0, OverlayClip.MAX_ROWS - 1),
             transform = o.optJSONObject("transform")?.let { transformFromJson(it) } ?: Transform.IDENTITY,
-            keyframes = o.optJSONArray("keyframes")?.objects()?.map { k ->
-                Keyframe(
-                    k.getLong("timeMs"), transformFromJson(k),
-                    k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
-                )
-            }?.sortedBy { it.timeMs } ?: emptyList(),
+            keyframes = o.optJSONArray("keyframes")?.objects()?.map { keyframeFromJson(it) }?.sortedBy { it.timeMs } ?: emptyList(),
             opacity = o.optDouble("opacity", 1.0).toFloat(),
             volume = o.optDouble("volume", 0.0).toFloat(),
         )
@@ -298,16 +304,7 @@ class ProjectStore(context: Context) {
         }
         if (c.denoise) put("denoise", true)
         put("keyframes", JSONArray().also { a ->
-            c.keyframes.forEach { k ->
-                a.put(JSONObject().apply {
-                    put("timeMs", k.timeMs)
-                    put("x", k.t.x.toDouble())
-                    put("y", k.t.y.toDouble())
-                    put("scale", k.t.scale.toDouble())
-                    put("rotation", k.t.rotation.toDouble())
-                    if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
-                })
-            }
+            c.keyframes.forEach { k -> a.put(keyframeToJson(k)) }
         })
         c.transitionOut?.let { t ->
             put("transition", JSONObject().apply { put("type", t.type.name); put("ms", t.durationMs) })
@@ -392,12 +389,7 @@ class ProjectStore(context: Context) {
         put("animOut", t.animOut.name)
         put("animOutMs", t.animOutMs)
         if (t.keyframes.isNotEmpty()) put("keyframes", JSONArray().also { a ->
-            t.keyframes.forEach { k ->
-                a.put(transformToJson(k.t).apply {
-                    put("timeMs", k.timeMs)
-                    if (k.easing != Easing.DEFAULT) put("easing", easingToJson(k.easing))
-                })
-            }
+            t.keyframes.forEach { k -> a.put(keyframeToJson(k)) }
         })
     }
 
@@ -417,18 +409,7 @@ class ProjectStore(context: Context) {
                     List(a.length()) { a.getDouble(it).toFloat() }
                 })
             },
-            keyframes = o.optJSONArray("keyframes")?.objects()?.map { k ->
-                Keyframe(
-                    k.getLong("timeMs"),
-                    Transform(
-                        k.getDouble("x").toFloat(),
-                        k.getDouble("y").toFloat(),
-                        k.getDouble("scale").toFloat(),
-                        k.getDouble("rotation").toFloat(),
-                    ),
-                    k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
-                )
-            } ?: emptyList(),
+            keyframes = o.optJSONArray("keyframes")?.objects()?.map { keyframeFromJson(it) }?.sortedBy { it.timeMs } ?: emptyList(),
             effects = o.optJSONArray("effects")?.objects()?.mapNotNull { effectFromJson(it) } ?: emptyList(),
             // Неизвестный тип (файл из новой версии) — просто склейка.
             transitionOut = o.optJSONObject("transition")?.let { t ->
@@ -448,20 +429,9 @@ class ProjectStore(context: Context) {
         )
     }
 
-    private fun easingToJson(e: Easing) = JSONObject().apply {
-        put("name", e.name)
-        put("x1", e.x1.toDouble()); put("y1", e.y1.toDouble())
-        put("x2", e.x2.toDouble()); put("y2", e.y2.toDouble())
-    }
+    private fun easingToJson(e: Easing) = Easing.toJson(e)
 
-    private fun easingFromJson(e: JSONObject): Easing {
-        val name = e.optString("name")
-        return Easing.PRESETS.firstOrNull { it.name == name } ?: Easing(
-            name.ifEmpty { Easing.CUSTOM },
-            e.getDouble("x1").toFloat(), e.getDouble("y1").toFloat(),
-            e.getDouble("x2").toFloat(), e.getDouble("y2").toFloat(),
-        )
-    }
+    private fun easingFromJson(e: JSONObject): Easing = Easing.fromJson(e)
 
     private fun effectToJson(e: ClipEffect) = JSONObject().apply {
         put("id", e.id)
@@ -578,12 +548,7 @@ class ProjectStore(context: Context) {
             animInMs = o.optLong("animInMs", d.animInMs),
             animOut = TextAnim.entries.firstOrNull { it.name == o.optString("animOut") } ?: TextAnim.NONE,
             animOutMs = o.optLong("animOutMs", d.animOutMs),
-            keyframes = o.optJSONArray("keyframes")?.objects()?.map { k ->
-                Keyframe(
-                    k.getLong("timeMs"), transformFromJson(k),
-                    k.optJSONObject("easing")?.let { easingFromJson(it) } ?: Easing.DEFAULT,
-                )
-            }?.sortedBy { it.timeMs } ?: emptyList(),
+            keyframes = o.optJSONArray("keyframes")?.objects()?.map { keyframeFromJson(it) }?.sortedBy { it.timeMs } ?: emptyList(),
         )
     }
 

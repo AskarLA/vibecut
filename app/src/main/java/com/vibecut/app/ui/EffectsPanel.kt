@@ -1,5 +1,7 @@
 package com.vibecut.app.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -213,6 +215,7 @@ private fun EfEdit(
         }
         FxType.MOTION_BLUR -> VcHint("Смаз видно при воспроизведении и в готовом видео: он смазывает движение — тряску, зум, ключи и то, что движется в кадре. На паузе и на неподвижной картинке смазывать нечего.")
         FxType.ECHO, FxType.POSTERIZE_TIME -> VcHint("Эффект во времени: видно при воспроизведении и в готовом видео.")
+        FxType.MOTION_TILE -> VcHint("Плитка всегда срабатывает раньше движения: сначала кадр повторяется вокруг себя, потом его двигают ключи, тряска и переходы — поэтому при отъезде, тряске и повороте не видно чёрных краёв. Зеркальные края — без швов между копиями.")
         else -> Unit
     }
 
@@ -304,8 +307,42 @@ private fun EfParamRow(
             colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
             modifier = Modifier.height(44.dp)
         )
-        if (animated) EfKeyStrip(param, clipLengthMs, playheadMs, onSeek) { ms -> effect.valueAt(spec.id, ms) to (spec.min to spec.max) }
+        if (animated) {
+            EfKeyStrip(param, clipLengthMs, playheadMs, onSeek) { ms -> effect.valueAt(spec.id, ms) to (spec.min to spec.max) }
+            EfCurveTools(spec.id, effect, param, playheadMs, onUpdate, onSeek)
+        }
     }
+}
+
+/**
+ * Кривые ключей параметра эффекта — те же, что у ключей движения: ◀ ▶ по ключам,
+ * Easy Ease в одно касание и редактор кривой участка под плейхедом.
+ */
+@Composable
+private fun EfCurveTools(
+    id: String, effect: ClipEffect, param: FxParam, playheadMs: Long,
+    onUpdate: (ClipEffect) -> Unit, onSeek: (Long) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val keys = param.keys
+    // Участок под плейхедом: от последнего ключа не позже плейхеда до следующего.
+    val seg = keys.indexOfLast { it.timeMs <= playheadMs }.takeIf { it in 0 until keys.size - 1 } ?: -1
+    fun setEasing(e: com.vibecut.app.model.Easing) {
+        if (seg < 0) return
+        val nk = keys.mapIndexed { i, k -> if (i == seg) k.copy(easing = e) else k }
+        onUpdate(effect.copy(params = effect.params + (id to param.copy(keys = nk))))
+    }
+    val prev = keys.map { it.timeMs }.filter { it < playheadMs - 1 }.maxOrNull()
+    val next = keys.map { it.timeMs }.filter { it > playheadMs + 1 }.minOrNull()
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        VcChip("◀ ключ", false, enabled = prev != null) { prev?.let(onSeek) }
+        VcChip("ключ ▶", false, enabled = next != null) { next?.let(onSeek) }
+        VcChip("Кривая", open, enabled = seg >= 0) { open = !open }
+        VcChip("Easy Ease", false, enabled = seg >= 0) { setEasing(com.vibecut.app.model.Easing.EASY_EASE) }
+        VcChip("Ступенька", false, enabled = seg >= 0) { setEasing(com.vibecut.app.model.Easing.HOLD) }
+        VcChip("Линейно", false, enabled = seg >= 0) { setEasing(com.vibecut.app.model.Easing.LINEAR) }
+    }
+    if (open && seg >= 0) KgEasingEditor(keys[seg].easing) { setEasing(it) }
 }
 
 /** Тонкая лента 24dp: ключи параметра по длине клипа и линия плейхеда; тап по ромбу — перемотка. */

@@ -30,11 +30,30 @@ fun transformEffect(provider: (presentationTimeUs: Long) -> Transform): Effect =
         override fun getMatrix(presentationTimeUs: Long): Matrix {
             val t = provider(presentationTimeUs)
             return Matrix().apply {
-                postScale(t.scale, t.scale)
+                // Растяжение по высоте (sy) — до поворота, как в превью (graphicsLayer: масштаб, потом поворот).
+                postScale(t.scale, t.scale * t.sy)
                 postScale(aspect, 1f)
                 postRotate(-t.rotation)
                 postScale(1f / aspect, 1f)
                 postTranslate(2f * t.x, -2f * t.y)
             }
+        }
+    }
+
+/**
+ * Прозрачность клипа главной дорожки по ключам: под ним ничего нет, поэтому прозрачность = уход в чёрный
+ * (цвет умножается на opacity) — так же выглядит превью, где плеер становится прозрачным над чёрным фоном.
+ */
+fun opacityEffect(provider: (presentationTimeUs: Long) -> Float): Effect =
+    object : androidx.media3.effect.RgbMatrix {
+        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+            val o = provider(presentationTimeUs).coerceIn(0f, 1f)
+            // Матрица 4×4 по столбцам: RGB × o, альфа без изменений.
+            return floatArrayOf(
+                o, 0f, 0f, 0f,
+                0f, o, 0f, 0f,
+                0f, 0f, o, 0f,
+                0f, 0f, 0f, 1f,
+            )
         }
     }

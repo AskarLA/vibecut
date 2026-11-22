@@ -336,7 +336,7 @@ private fun modeOf(t: FxType): Int = when (t) {
     FxType.ECHO -> 15
     FxType.POSTERIZE_TIME -> 16 // своей ветки нет: рисуется копией удержанного кадра
     // Эти виды рисуют свои программы (PersonEffect, DepthEffect, SmoothSlowMo), не FxEffects.
-    FxType.SMOOTH_SLOWMO, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR ->
+    FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR ->
         throw IllegalArgumentException("$t — не шейдер FxEffects")
 }
 
@@ -370,11 +370,12 @@ private fun invAffine(m: DoubleArray): DoubleArray {
  */
 private fun frameMatrix(t: Transform, fa: Double): DoubleArray {
     val phi = -t.rotation * PI / 180.0
-    val cs = cos(phi) * t.scale
-    val sn = sin(phi) * t.scale
+    // R(phi) * S(scale, scale*sy): растяжение по высоте — до поворота, как в transformEffect.
+    val sx = t.scale.toDouble()
+    val sy = (t.scale * t.sy).toDouble()
     return doubleArrayOf(
-        cs, -sn, 2.0 * t.x * fa,
-        sn, cs, -2.0 * t.y,
+        cos(phi) * sx, -sin(phi) * sy, 2.0 * t.x * fa,
+        sin(phi) * sx, cos(phi) * sy, -2.0 * t.y,
         0.0, 0.0, 1.0,
     )
 }
@@ -744,7 +745,7 @@ private class FxProgram(
                 }
             }
             FxType.POSTERIZE_TIME -> return false
-            FxType.SMOOTH_SLOWMO, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR -> return false
+            FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR -> return false
         }
         fx.setSamplerTexIdUniform("uTexSampler", texId, 0)
         return true

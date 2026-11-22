@@ -359,47 +359,16 @@ private fun TxtKeysTab(layer: TextLayer, positionMs: Long, colors: SliderColors,
     val inside = positionMs in layer.startMs..layer.endMs
     val local = (positionMs - layer.startMs).coerceIn(0L, dur)
     val keys = layer.keyframes
-    val has = Keyframes.indexNear(keys, local) >= 0
-    val t = Keyframes.at(keys, local)
-    fun set(nt: Transform) = onChange(layer.copy(keyframes = Keyframes.upsert(keys, local, nt)))
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val tint = if (has) VC.Ink else VC.Fg
-        Row(
-            Modifier.weight(1.4f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp))
-                .background(if (has) VC.Lime else VC.Card)
-                .clickable(enabled = inside) {
-                    onChange(
-                        layer.copy(
-                            keyframes = if (has) Keyframes.removeNear(keys, local) else Keyframes.upsert(keys, local, t)
-                        )
-                    )
-                },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(if (has) VcIcons.Rhombus else VcIcons.RhombusOutline, null, tint = tint, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (has) "Убрать кадр" else "Поставить кадр", color = tint, fontSize = 13.sp)
-        }
-        Box(
-            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card)
-                .clickable { onChange(layer.copy(keyframes = emptyList())) },
-            contentAlignment = Alignment.Center,
-        ) { Text("Сбросить", color = VC.Fg, fontSize = 13.sp) }
-        Text("◆ ${keys.size}", color = VC.Mute, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    if (!inside) {
+        Text("Плейхед вне слоя — перемотайте в пределы слоя.", color = VC.Mute, fontSize = 11.sp, lineHeight = 15.sp)
+        return
     }
-    Text(
-        if (inside) "Поставьте плейхед в нужный момент слоя и двигайте ползунки: кадр ◆ запишется сам."
-        else "Плейхед вне слоя — перемотайте в пределы слоя.",
-        color = VC.Mute, fontSize = 11.sp, lineHeight = 15.sp,
+    // Та же панель ключей, что у клипов: значения, раздельные свойства, график и кривые.
+    KeyframePanel(
+        keys = keys, clipLengthMs = dur, playheadMs = local,
+        onKeysChange = { onChange(layer.copy(keyframes = it)) },
+        onSeek = null, onDone = null, showPresets = false,
     )
-    if (inside) {
-        TxtSlider("Сдвиг по X", "${(t.x * 100).roundToInt()}%", t.x * 100f, -100f..100f, colors) { set(t.copy(x = it / 100f)) }
-        TxtSlider("Сдвиг по Y", "${(t.y * 100).roundToInt()}%", t.y * 100f, -100f..100f, colors) { set(t.copy(y = it / 100f)) }
-        TxtSlider("Масштаб", "${(t.scale * 100).roundToInt()}%", t.scale * 100f, 10f..400f, colors) { set(t.copy(scale = it / 100f)) }
-        TxtSlider("Поворот", "${t.rotation.roundToInt()}°", t.rotation, -360f..360f, colors) { set(t.copy(rotation = it)) }
-    }
 }
 
 @Composable

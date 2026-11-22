@@ -3,6 +3,7 @@ package com.vibecut.app.ui
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Animation
 import com.vibecut.app.export.LookEffect
+import com.vibecut.app.export.TileTransformEffect
 import com.vibecut.app.export.EnhanceEffect
 import com.vibecut.app.model.FrameFormats
 import com.vibecut.app.model.Looks
@@ -378,10 +379,13 @@ fun EditorScreen(
                 FxKind.DEPTH -> add(DepthGlEffect(t) { us ->
                     previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms) -> DepthFrame(DepthMaps.depthAt(appContext, c, src), e.valuesAt(ms), ms) }
                 })
-                FxKind.SLOWMO -> Unit
+                FxKind.SLOWMO, FxKind.TILE -> Unit
             }
         }
         if (tr) add(TransitionGlEffect { us -> previewTr(fxState.get(), itemHint.get(), us) })
+        // «Плитка» в проекте: вписывание и движение всех клипов делает шейдер (как в экспорте), а не Compose —
+        // иначе повторы кадра за краями не нарисовать. Выход — уже в пропорции кадра.
+        if (FxType.MOTION_TILE in types) add(TileTransformEffect(format.aspect, null, null) { us -> previewTile(fxState.get(), itemHint.get(), us) })
         // Нейросеть улучшения — до цвета: она учена на «сыром» кадре. Та же сеть, что в экспорте.
         add(EnhanceEffect { enhanceRef.get() })
         add(LiveGradeEffect { liveGrade.get() })
@@ -1142,11 +1146,14 @@ fun EditorScreen(
                 } else {
                     // Движение клипа + движение перехода на стыке (та же математика, что в экспорте).
                     // Считается в фазе отрисовки (graphicsLayer), поэтому каждый кадр не перестраивает экран.
+                    val tileMode = FxType.MOTION_TILE in appliedFx && !fxBroken
                     val motionNow = {
                         val pos = position
                         val ci = Track.indexAt(list, pos)
                         val ciMs = (pos - starts[ci]).coerceAtLeast(0L)
-                        list[ci].transformAt(ciMs, starts[ci], beats) + Transitions.frame(list, ci, ciMs).move
+                        val m = list[ci].transformAt(ciMs, starts[ci], beats) + Transitions.frame(list, ci, ciMs).move
+                        // С «Плиткой» движение уже в кадре из шейдера — здесь остаётся только прозрачность.
+                        if (tileMode) Transform(opacity = m.opacity) else m
                     }
                     // Рамка 9:16 как у готового видео: всё, что вылезает за неё, обрезается так же, как в экспорте.
                     Box(
@@ -1740,7 +1747,9 @@ fun EditorScreen(
                                 overlays = overlays.map { if (it.id == l.id) it.copy(keyframes = fixed) else it }
                             },
                             onSeek = { ms -> player.pause(); seekGlobal(l.atMs + ms) },
-                            onDone = { closePanel() }
+                            onDone = { closePanel() },
+                            beatsMs = beats.filter { it >= l.atMs && it <= l.atMs + l.lengthMs }.map { it - l.atMs },
+                            snapMs = markers.map { it.ms - l.atMs }.filter { it in 0..l.lengthMs },
                         )
                     }
                     layerOpen != null && animPanel == null -> PanelHost(scroll = true, onClose = { closePanel() }) {
@@ -1794,6 +1803,16 @@ fun EditorScreen(
                             playheadMs = (position - starts[selected]).coerceIn(0L, sel.lengthMs),
                             onKeysChange = { k -> replaceClip(selected, sel.copy(keyframes = k)) },
                             onSeek = { ms -> player.pause(); seekGlobal(starts[selected] + ms) },
+                            // Биты и метки во времени клипа: линии на графике и прилипание ключей.
+                            beatsMs = beats.filter { it >= starts[selected] && it <= starts[selected] + sel.lengthMs }.map { it - starts[selected] },
+                            snapMs = markers.map { it.ms - starts[selected] }.filter { it in 0..sel.lengthMs },
+                            speedEditor = {
+                                SpeedCurveEditor(
+                                    clip = sel,
+                                    beatsInClip = beats.filter { it >= starts[selected] && it < starts[selected + 1] }.map { sel.srcOffsetAt(it - starts[selected]) },
+                                    onChange = { curve -> clips = list.toMutableList().also { it[selected] = sel.copy(speed = curve) } },
+                                )
+                            },
                             onDone = {
                                 animBefore?.let { if (it != list) { undoStack.add(it); redoStack.clear() } }
                                 animBefore = null; animPanel = null
@@ -2468,16 +2487,6 @@ private fun SpeedPanel(
     onDone: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    // Точки правятся локально и уходят в клип в конце жеста — плеер не пересобирается на каждый пиксель.
-    val points = remember(clip.id) { mutableStateListOf<Float>().apply { addAll(clip.speed?.values ?: List(6) { .5f }) } }
-    var dragIndex by remember { mutableIntStateOf(-1) }
-    fun pushPoints() = onChange(SpeedCurve("Своя", points.toList()).takeUnless { it.isFlat })
-    fun setCurve(c: SpeedCurve?) {
-        points.clear()
-        points.addAll(c?.values ?: List(6) { .5f })
-        onChange(c)
-    }
-
     Column(Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Скорость", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
@@ -2486,64 +2495,8 @@ private fun SpeedPanel(
                 color = VC.Mute, fontFamily = FontFamily.Monospace, fontSize = 12.sp
             )
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val current = clip.speed?.name
-            Chip("Нет", current == null) { setCurve(null) }
-            if (beatsInClip.isNotEmpty()) {
-                Chip("Авто по битам", current == "Авто-бит", accent = VC.Aud) {
-                    setCurve(SpeedCurve.fromBeats(clip.sourceLengthMs, beatsInClip))
-                }
-            }
-            SpeedCurve.PRESETS.forEach { p -> Chip(p.name, current == p.name) { setCurve(p) } }
-            listOf(0.5f, 2f).forEach { v ->
-                val c = SpeedCurve.constant(v)
-                Chip(c.name, current == c.name) { setCurve(c) }
-            }
-        }
-        // График: тяните точки вверх (быстрее) и вниз (медленнее).
-        Canvas(
-            Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(14.dp)).background(VC.Bg)
-                .pointerInput(clip.id) {
-                    val pad = 14.dp.toPx()
-                    fun xOf(i: Int) = pad + i * (size.width - 2 * pad) / (points.size - 1)
-                    fun valueAt(y: Float) = (1f - (y - pad) / (size.height - 2 * pad)).coerceIn(0f, 1f)
-                    detectDragGestures(
-                        onDragStart = { o -> dragIndex = points.indices.minByOrNull { abs(xOf(it) - o.x) } ?: -1 },
-                        onDrag = { change, _ -> if (dragIndex >= 0) points[dragIndex] = valueAt(change.position.y) },
-                        onDragEnd = { dragIndex = -1; pushPoints() },
-                        onDragCancel = { dragIndex = -1 }
-                    )
-                }
-        ) {
-            val pad = 14.dp.toPx()
-            val w = size.width - 2 * pad
-            val h = size.height - 2 * pad
-            fun x(u: Float) = pad + u * w
-            fun y(v: Float) = pad + (1 - v) * h
-            drawLine(VC.Line, Offset(pad, y(.5f)), Offset(size.width - pad, y(.5f)), strokeWidth = 1.dp.toPx())
-            beatsInClip.forEach { b ->
-                drawCircle(VC.Aud, 3.dp.toPx(), Offset(x(b.toFloat() / clip.sourceLengthMs), size.height - 5.dp.toPx()))
-            }
-            val tmp = SpeedCurve("", points.toList())
-            val path = Path()
-            for (k in 0..100) {
-                val u = k / 100f
-                val v = SpeedCurve.toValue(tmp.speedAt(u))
-                if (k == 0) path.moveTo(x(u), y(v)) else path.lineTo(x(u), y(v))
-            }
-            drawPath(path, VC.Lime, style = Stroke(width = 3.dp.toPx()))
-            points.forEachIndexed { i, v ->
-                val c = Offset(x(i.toFloat() / (points.size - 1)), y(v))
-                drawCircle(VC.Bg, 9.dp.toPx(), c)
-                drawCircle(if (i == dragIndex) VC.Fg else VC.Lime, 9.dp.toPx(), c, style = Stroke(3.dp.toPx()))
-            }
-        }
-        Row(Modifier.padding(top = 4.dp)) {
-            Text("вверх — быстрее (до 4×), вниз — медленнее (до ¼×), середина — 1×", color = VC.Mute, fontSize = 10.5.sp)
-        }
+        // Тот же редактор, что в графике ключей («Скорость клипа»).
+        SpeedCurveEditor(clip, beatsInClip, onChange)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
             Box(
                 Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(VC.Card).clickable { onCancel() },
@@ -2738,6 +2691,23 @@ private fun videoAspectOf(context: android.content.Context, uri: android.net.Uri
 }
 
 /** Переход для кадра превью с временем us (GL-поток). */
+/** Движение и плитка для кадра превью us (GL-поток): клип по времени исходника, как в previewFx. */
+private fun previewTile(st: PreviewFx, hint: Int, us: Long): com.vibecut.app.export.TileFrame? {
+    val srcMs = us / 1000
+    var best = -1
+    for (i in st.clips.indices) {
+        val c = st.clips[i]
+        if (srcMs < c.startMs - 40 || srcMs > c.endMs + 40) continue
+        if (best < 0 || kotlin.math.abs(i - hint) < kotlin.math.abs(best - hint)) best = i
+    }
+    if (best < 0) return null
+    val c = st.clips[best]
+    val clipMs = c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs))
+    val start = st.starts.getOrElse(best) { 0L }
+    val t = c.transformAt(clipMs, start, st.beats) + Transitions.frame(st.clips, best, clipMs).move
+    return com.vibecut.app.export.tileOf(c.effects, clipMs, t)
+}
+
 private fun previewTr(st: PreviewFx, hint: Int, us: Long): TrFrame? {
     val srcMs = us / 1000
     var best = -1

@@ -129,6 +129,17 @@ fun FxPreviewCanvas(type: FxType, frame: ImageBitmap?, clock: State<Float>, modi
             val person = Rect(box.left + w * 0.2f, box.top + h * 0.18f, box.right - w * 0.2f, box.bottom - h * 0.05f)
             ovalPath.reset(); ovalPath.addOval(person)
             when (type) {
+                FxType.MOTION_TILE -> {
+                    // Отъезд в плитку: кадр уменьшается, вокруг — зеркальные копии без чёрных краёв.
+                    val s = 1f - 0.55f * wave
+                    scale(s, box.center) {
+                        for (ty in -2..2) for (tx in -2..2) {
+                            translate(tx * w, ty * h) {
+                                scale(if (tx % 2 != 0) -1f else 1f, if (ty % 2 != 0) -1f else 1f, box.center) { drawFrameCover(img, box) }
+                            }
+                        }
+                    }
+                }
                 FxType.MOTION_BLUR -> {
                     val dx = sin(2 * PI * t).toFloat() * w * 0.14f
                     for (k in 4 downTo 1) translate(dx - dx * 0.35f * k, 0f) { drawFrameCover(img, box, 0.22f) }
