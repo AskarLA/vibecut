@@ -82,6 +82,8 @@ data class TextLayer(
     val karaoke: KaraokeMode = KaraokeMode.NONE,
     /** Эмодзи после текста (автоэмодзи); пусто — нет. */
     val emoji: String = "",
+    /** Текст за человеком: рисуется на кадре клипа, а человек по маске нейросети — поверх текста. */
+    val behindPerson: Boolean = false,
 )
 
 val TEXT_COLORS: List<Int> = listOf(

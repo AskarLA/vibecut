@@ -54,6 +54,27 @@ object Tracking {
 
     fun isReady(context: Context, clip: Clip): Boolean = file(context, clip).let { it.isFile && it.length() > 0 }
 
+    private val mem = java.util.concurrent.ConcurrentHashMap<String, List<TrackPoint>>()
+
+    /** Трек из кэша в памяти (файл читается один раз) — для шейдеров, которые спрашивают каждый кадр. */
+    fun trackFor(context: Context, clip: Clip): List<TrackPoint>? {
+        val k = key(clip)
+        mem[k]?.let { return it }
+        return cached(context, clip)?.also { mem[k] = it }
+    }
+
+    /** Центр и размер лица в момент srcMs (абсолютное время файла); null — трека нет. */
+    fun faceAt(context: Context, clip: Clip, srcMs: Long): TrackPoint? = trackFor(context, clip)?.takeIf { it.isNotEmpty() }?.let { pointAt(it, srcMs) }
+
+    /** Готовый трек в кэш (тесты: на эмуляторе нейросеть лица не запускается). */
+    @androidx.annotation.VisibleForTesting
+    fun writeTrack(context: Context, clip: Clip, points: List<TrackPoint>) {
+        val f = file(context, clip)
+        f.parentFile?.mkdirs()
+        f.writeText(points.joinToString("\n") { "${it.srcMs} ${it.cx} ${it.cy} ${it.size} ${it.conf} ${if (it.cut) 1 else 0}" })
+        mem.remove(key(clip))
+    }
+
     fun cached(context: Context, clip: Clip): List<TrackPoint>? {
         val f = file(context, clip)
         if (!f.isFile) return null

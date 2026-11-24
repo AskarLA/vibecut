@@ -383,6 +383,7 @@ class ProjectStore(context: Context) {
         if (t.unsure.isNotEmpty()) put("unsure", org.json.JSONArray(t.unsure))
         if (t.karaoke != KaraokeMode.NONE) put("karaoke", t.karaoke.name)
         if (t.emoji.isNotEmpty()) put("emoji", t.emoji)
+        if (t.behindPerson) put("behindPerson", true)
         t.gradient?.let { g ->
             put("gradient", JSONObject().apply {
                 put("from", g.from); put("to", g.to); put("angle", g.angleDeg.toDouble())
@@ -554,6 +555,7 @@ class ProjectStore(context: Context) {
             unsure = o.optJSONArray("unsure")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(),
             karaoke = KaraokeMode.entries.firstOrNull { it.name == o.optString("karaoke") } ?: KaraokeMode.NONE,
             emoji = o.optString("emoji", ""),
+            behindPerson = o.optBoolean("behindPerson", false),
             gradient = o.optJSONObject("gradient")?.let { g ->
                 TextGradient(g.optInt("from", d.colorArgb), g.optInt("to", d.colorArgb), g.optDouble("angle", 90.0).toFloat())
             },

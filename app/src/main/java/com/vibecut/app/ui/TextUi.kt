@@ -77,6 +77,8 @@ fun TextPreviewLayer(
     positionMs: Long,
     selectedId: Long?,
     modifier: Modifier = Modifier,
+    /** Не рисовать слои «за человеком» — их рисует шейдер в кадре клипа (рамка выделения остаётся). */
+    hideBehind: Boolean = false,
 ) {
     val ctx = LocalContext.current
     // Google-шрифты качаются в фоне; когда придут, Fonts.version изменится и холст перерисуется.
@@ -89,7 +91,7 @@ fun TextPreviewLayer(
         if (w <= 0 || h <= 0) return@Canvas
         val visible = TextLayers.visibleAt(layers, positionMs)
         // Та же функция, что и в экспорте, — превью совпадает с результатом.
-        drawTextLayers(drawContext.canvas.nativeCanvas, w, h, visible, positionMs)
+        drawTextLayers(drawContext.canvas.nativeCanvas, w, h, if (hideBehind) visible.filterNot { it.behindPerson } else visible, positionMs)
         visible.firstOrNull { it.id == selectedId }?.let { l ->
             val r = textLayerBounds(l, w, h, positionMs)
             val pad = 6.dp.toPx()
@@ -201,6 +203,8 @@ fun TextPanel(
                     )
                 }
                 TxtSwitch("ВСЕ ЗАГЛАВНЫЕ", layer.uppercase) { onChange(layer.copy(uppercase = it)) }
+                TxtSwitch("За человеком", layer.behindPerson) { onChange(layer.copy(behindPerson = it)) }
+                if (layer.behindPerson) VcHint("Нейросеть найдёт человека, и он окажется перед текстом. Текст виден там, где есть видео клипа.")
                 TxtSlider("Позиция X", "${(layer.x * 100).roundToInt()}%", layer.x * 100f, -50f..50f, colors) {
                     onChange(layer.copy(x = it / 100f))
                 }

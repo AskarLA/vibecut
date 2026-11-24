@@ -150,6 +150,29 @@ object PersonMasks {
         e
     }
 
+    /**
+     * Готовые маски в кэш без нейросети (тесты: на эмуляторе MediaPipe не запускается).
+     * mask(i, x, y) — 0..255 для кадра i (время startMs + i·stepMs) в точке (x, y) сетки w×h, строки сверху вниз.
+     */
+    @androidx.annotation.VisibleForTesting
+    fun writeMasks(context: Context, clip: Clip, w: Int, h: Int, stepMs: Int, mask: (Int, Int, Int) -> Int) {
+        val out = file(context, clip)
+        out.parentFile?.mkdirs()
+        val count = ((clip.endMs - clip.startMs + stepMs - 1) / stepMs).toInt().coerceAtLeast(1)
+        RandomAccessFile(out, "rw").use { raf ->
+            raf.setLength(0)
+            val head = ByteBuffer.allocate(HEADER).order(ByteOrder.LITTLE_ENDIAN)
+            head.putInt(w).putInt(h).putInt(stepMs).putInt(count)
+            raf.write(head.array())
+            val row = ByteArray(w * h)
+            for (i in 0 until count) {
+                for (y in 0 until h) for (x in 0 until w) row[y * w + x] = mask(i, x, y).coerceIn(0, 255).toByte()
+                raf.write(row)
+            }
+        }
+        synchronized(open) { open.remove(key(clip)) }
+    }
+
     /** Маска в момент srcMs исходника (абсолютное время файла): ближайший кадр. null — анализа нет. */
     fun maskAt(context: Context, clip: Clip, srcMs: Long): Mask? {
         val e = entry(context, clip) ?: return null

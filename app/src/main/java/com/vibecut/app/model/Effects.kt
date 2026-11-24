@@ -395,6 +395,32 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             FxSpec("hue", "Цвет", 0f, 360f, 90f, "°"),
         )
     ),
+    BG_BW(
+        "Ч/б фон", "Человек в цвете, фон чёрно-белый — нейросеть находит человека",
+        listOf(FxSpec("amount", "Сила", 0f, 100f, 100f, "%"), FxSpec("darken", "Затемнить фон", 0f, 100f, 20f, "%"))
+    ),
+    BG_REPLACE(
+        "Замена фона", "Фон за человеком — цвет, градиент или размытый кадр",
+        listOf(
+            FxSpec("mode", "Новый фон", 0f, 2f, 1f, choices = listOf("Цвет", "Градиент", "Размытый кадр")),
+            FxSpec("hue", "Цвет", 0f, 360f, 280f, "°"),
+            FxSpec("hue2", "Второй цвет", 0f, 360f, 30f, "°"),
+            FxSpec("feather", "Мягкость края", 0f, 100f, 30f, "%"),
+        )
+    ),
+    PERSON_TRAIL(
+        "Шлейф и клоны", "За человеком тянутся его копии из прошлых кадров; без затухания — клоны",
+        listOf(
+            FxSpec("amount", "Сила", 0f, 100f, 100f, "%"),
+            FxSpec("copies", "Копий", 1f, 5f, 3f),
+            FxSpec("step", "Шаг", 1f, 10f, 3f, " кадр."),
+            FxSpec("fade", "Затухание", 0f, 100f, 60f, "%"),
+        )
+    ),
+    FACE_ZOOM(
+        "Зум за лицом", "Кадр приближен к лицу и плавно следует за ним — нейросеть находит лицо",
+        listOf(FxSpec("amount", "Наезд", 0f, 100f, 50f, "%"), FxSpec("headroom", "Лицо выше центра", 0f, 50f, 10f, "%"))
+    ),
     DEPTH_3D(
         "3D-наезд", "Объём из обычного кадра: передний план движется сильнее фона",
         listOf(FxSpec("amount", "Сила", 0f, 100f, 50f, "%"), FxSpec("angle", "Направление", 0f, 360f, 90f, "°"))
@@ -408,7 +434,8 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
     val kind: FxKind
         get() = when (this) {
             SMOOTH_SLOWMO -> FxKind.SLOWMO
-            BG_BLUR, BG_REMOVE, PERSON_OUTLINE -> FxKind.PERSON
+            BG_BLUR, BG_REMOVE, PERSON_OUTLINE, BG_BW, BG_REPLACE, PERSON_TRAIL -> FxKind.PERSON
+            FACE_ZOOM -> FxKind.FACE
             DEPTH_3D, DEPTH_BLUR -> FxKind.DEPTH
             MOTION_TILE -> FxKind.TILE
             else -> FxKind.SHADER
@@ -426,7 +453,7 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
             DIR_BLUR, TILT_SHIFT, POSTERIZE, PIXELATE, HALFTONE, SHARPEN, SPLIT_SCREEN, DOUBLE_EXPOSURE,
             VHS, CRT, FILM_DUST -> FxCategory.STYLE
             ECHO, POSTERIZE_TIME, SMOOTH_SLOWMO -> FxCategory.TIME
-            BG_BLUR, BG_REMOVE, PERSON_OUTLINE, DEPTH_3D, DEPTH_BLUR -> FxCategory.AI
+            BG_BLUR, BG_REMOVE, PERSON_OUTLINE, DEPTH_3D, DEPTH_BLUR, BG_BW, BG_REPLACE, PERSON_TRAIL, FACE_ZOOM -> FxCategory.AI
         }
 
     /**
@@ -435,7 +462,7 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
      */
     val intensityId: String?
         get() = when (this) {
-            MIRROR, POSTERIZE_TIME, MOTION_TILE, SMOOTH_SLOWMO, BG_REMOVE, SPLIT_SCREEN -> null
+            MIRROR, POSTERIZE_TIME, MOTION_TILE, SMOOTH_SLOWMO, BG_REMOVE, SPLIT_SCREEN, BG_REPLACE -> null
             KALEIDA -> "rotation"
             BLUR -> "radius"
             PERSON_OUTLINE -> "glow"
@@ -453,8 +480,9 @@ enum class FxType(val title: String, val hint: String, val specs: List<FxSpec>) 
 /**
  * Движок эффекта: SHADER — FxEffects; PERSON — маска человека (MediaPipe); DEPTH — карта глубины; SLOWMO — дорисовка кадров;
  * TILE — «Плитка»: заменяет шаг вписывания и движения (TileTransformEffect), поэтому всегда раньше движения.
+ * FACE — по треку лица (Tracking): «Зум за лицом».
  */
-enum class FxKind { SHADER, PERSON, DEPTH, SLOWMO, TILE }
+enum class FxKind { SHADER, PERSON, DEPTH, SLOWMO, TILE, FACE }
 
 /** Эффект на клипе. */
 data class ClipEffect(

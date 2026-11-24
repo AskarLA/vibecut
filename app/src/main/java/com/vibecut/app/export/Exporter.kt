@@ -108,6 +108,8 @@ class Exporter(private val context: Context) {
         val out = File(context.cacheDir, "vibecut_export_${System.currentTimeMillis()}.mp4")
 
         val starts = clips.runningFold(0L) { acc, c -> acc + c.lengthMs }
+        // Текст «за человеком» рисуется в кадрах клипов (TextBehindGlEffect), остальной — поверх всего ролика.
+        val behindTexts = texts.filter { it.behindPerson }
         val items = clips.mapIndexed { i, c ->
             val videoEffects = buildList {
                 val clipMs = { us: Long -> (us / 1000 - starts[i]).coerceAtLeast(0L) }
@@ -134,10 +136,22 @@ class Exporter(private val context: Context) {
                         val ms = clipMs(us)
                         DepthFrame(DepthMaps.depthAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms, starts[i] + ms, beatsMs), ms)
                     })
+                    FxKind.FACE -> add(FaceGlEffect { us ->
+                        val ms = clipMs(us)
+                        FaceFrame(com.vibecut.app.ai.Tracking.faceAt(context, c, c.startMs + c.srcOffsetAt(ms)), e.valuesAt(ms, starts[i] + ms, beatsMs))
+                    })
                     FxKind.SLOWMO, FxKind.TILE -> Unit
                 }
                 // Шейдер перехода — после эффектов клипа, на том же исходном кадре, что и в превью.
                 if (hasTr) add(TransitionGlEffect(format.aspect) { us -> Transitions.frame(clips, i, clipMs(us)).takeUnless { it.shaderIdle } })
+                // Текст за человеком — на исходном кадре, как в превью; движение клипа учитывается внутри.
+                if (behindTexts.isNotEmpty()) add(TextBehindGlEffect(format.aspect) { us ->
+                    val ms = clipMs(us)
+                    TextBehindFrame(
+                        PersonMasks.maskAt(context, c, c.startMs + c.srcOffsetAt(ms)), behindTexts, starts[i] + ms,
+                        c.transformAt(ms, starts[i], beatsMs) + Transitions.frame(clips, i, ms).move,
+                    )
+                })
                 // Вертикальный кадр 9:16; клипы другой формы вписываются с полями.
                 // «Плитка»: вписывание, движение и повтор кадра вокруг себя — одним шейдером, раньше всего
                 // остального движения (как в After Effects: Motion Tile стоит до трансформации).
@@ -227,7 +241,7 @@ class Exporter(private val context: Context) {
                 // Сеть — первой, на готовом кадре нужного размера: так она чинит и «мыло» приближенных кадров
                 // (шортсы из горизонтального видео), и квадраты сжатия исходника. Текст она не трогает.
                 val enh = if (enhance > 0.001f) listOf(EnhanceEffect { enhance }) else emptyList()
-                val top = enh + looks + listOfNotNull(motionOverlayEffect(motion, outW, outH), textOverlayEffect(texts, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
+                val top = enh + looks + listOfNotNull(motionOverlayEffect(motion, outW, outH), textOverlayEffect(texts.filterNot { it.behindPerson }, outW, outH), if (watermark) OverlayEffect(listOf(watermarkOverlay(outW))) else null)
                 if (top.isNotEmpty()) setEffects(Effects(emptyList(), top))
             }
             .build()

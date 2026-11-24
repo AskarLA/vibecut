@@ -697,7 +697,8 @@ private fun modeOf(t: FxType): Int = when (t) {
     FxType.ECHO -> 15
     FxType.POSTERIZE_TIME -> 16 // своей ветки нет: рисуется копией удержанного кадра
     // Эти виды рисуют свои программы (PersonEffect, DepthEffect, SmoothSlowMo), не FxEffects.
-    FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR ->
+    FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR,
+    FxType.BG_BW, FxType.BG_REPLACE, FxType.PERSON_TRAIL, FxType.FACE_ZOOM ->
         throw IllegalArgumentException("$t — не шейдер FxEffects")
 }
 
@@ -1473,7 +1474,8 @@ private class FxProgram(
                 fx.setFloatUniform("uSoft", v("softness") / 100f)
             }
             FxType.POSTERIZE_TIME -> return false
-            FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR -> return false
+            FxType.SMOOTH_SLOWMO, FxType.MOTION_TILE, FxType.BG_BLUR, FxType.BG_REMOVE, FxType.PERSON_OUTLINE, FxType.DEPTH_3D, FxType.DEPTH_BLUR,
+    FxType.BG_BW, FxType.BG_REPLACE, FxType.PERSON_TRAIL, FxType.FACE_ZOOM -> return false
         }
         fx.setSamplerTexIdUniform("uTexSampler", texId, 0)
         return true

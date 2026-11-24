@@ -299,6 +299,8 @@ fun EditorScreen(
     // Для шейдеров превью (GL-поток): время проекта и луки. Обновляются из UI без перезапуска плеера.
     val previewProjectMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val lookRef = remember { AtomicReference<LookParams?>(null) }
+    // Слои текста «за человеком» для шейдера превью (GL-поток).
+    val behindRef = remember { AtomicReference<List<com.vibecut.app.model.TextLayer>>(emptyList()) }
     val adjustRef = remember { AtomicReference<List<AdjustLayer>>(emptyList()) }
     // Озвучка текста и голоса синтезатора речи.
     var voiceovers by remember { mutableStateOf(project.voiceovers) }
@@ -369,7 +371,7 @@ fun EditorScreen(
     var lastRetry by remember { mutableLongStateOf(0L) }
     // В плеере стоят только те эффекты, что есть в проекте: каждый лишний — ещё один проход кадра
     // по GPU, а на видео 4K/60 это заметно тормозит воспроизведение.
-    fun previewEffects(types: Set<FxType>, tr: Boolean): List<androidx.media3.common.Effect> = if (fxBroken) emptyList() else buildList {
+    fun previewEffects(types: Set<FxType>, tr: Boolean, behind: Boolean = false): List<androidx.media3.common.Effect> = if (fxBroken) emptyList() else buildList {
         FxType.entries.filter { it in types }.forEach { t ->
             when (t.kind) {
                 FxKind.SHADER -> add(FxGlEffect(t) { us -> previewFx(fxState.get(), itemHint.get(), t, us) })
@@ -379,10 +381,17 @@ fun EditorScreen(
                 FxKind.DEPTH -> add(DepthGlEffect(t) { us ->
                     previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms, at) -> DepthFrame(DepthMaps.depthAt(appContext, c, src), e.valuesAt(ms, at + ms, fxState.get().beats), ms) }
                 })
+                FxKind.FACE -> add(com.vibecut.app.export.FaceGlEffect { us ->
+                    previewPick(fxState.get(), itemHint.get(), t, us)?.let { (c, e, src, ms, at) ->
+                        com.vibecut.app.export.FaceFrame(com.vibecut.app.ai.Tracking.faceAt(appContext, c, src), e.valuesAt(ms, at + ms, fxState.get().beats))
+                    }
+                })
                 FxKind.SLOWMO, FxKind.TILE -> Unit
             }
         }
         if (tr) add(TransitionGlEffect(format.aspect) { us -> previewTr(fxState.get(), itemHint.get(), us) })
+        // Текст за человеком — тем же шейдером, что в экспорте, и на том же месте цепочки.
+        if (behind) add(com.vibecut.app.export.TextBehindGlEffect(format.aspect) { us -> previewTextBehind(appContext, fxState.get(), itemHint.get(), us, behindRef.get()) })
         // «Плитка» в проекте: вписывание и движение всех клипов делает шейдер (как в экспорте), а не Compose —
         // иначе повторы кадра за краями не нарисовать. Выход — уже в пропорции кадра.
         if (FxType.MOTION_TILE in types) add(TileTransformEffect(format.aspect, null, null) { us -> previewTile(fxState.get(), itemHint.get(), us) })
@@ -395,7 +404,8 @@ fun EditorScreen(
     }
     var appliedFx by remember { mutableStateOf(project.clips.flatMap { c -> c.effects.map { it.type }.filter { it.kind != FxKind.SLOWMO } }.toSet()) }
     var appliedTr by remember { mutableStateOf(Transitions.any(project.clips)) }
-    val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewEffects(appliedFx, appliedTr)) } }
+    var appliedBehind by remember { mutableStateOf(project.texts.any { it.behindPerson }) }
+    val player = remember { ExoPlayer.Builder(context).build().apply { setVideoEffects(previewEffects(appliedFx, appliedTr, appliedBehind)) } }
     val musicPlayer = remember { ExoPlayer.Builder(context).build() }
     // Озвучки в превью — синхронно с видео, как музыка; отдельный плеер — прослушать перед добавлением.
     val voicePlayer = remember { VoiceoverPlayer(context) }
@@ -632,6 +642,10 @@ fun EditorScreen(
     }
     // Лук и корректирующие слои — в ссылки для шейдера; на паузе кадр перерисовывается сразу.
     LaunchedEffect(look) { lookRef.set(if (look.isOff) null else Looks.mix(look.params, look.amount)); redrawPaused() }
+    LaunchedEffect(texts) {
+        val b = texts.filter { it.behindPerson }
+        if (b != behindRef.get()) { behindRef.set(b); redrawPaused() }
+    }
     LaunchedEffect(adjustLayers) { adjustRef.set(adjustLayers); redrawPaused() }
     LaunchedEffect(enhance, enhanceCompare) { enhanceRef.set(if (enhanceCompare) 0f else enhance); redrawPaused() }
     LaunchedEffect(Unit) { snapshotFlow { position }.collect { previewProjectMs.set(it) } }
@@ -655,23 +669,35 @@ fun EditorScreen(
 
     // ---- Нейросети: анализ клипов для эффектов по маске человека и по глубине ----
     // Анализ идёт один раз на кусок клипа (кэш на диске); пока он идёт — полоса сверху, превью работает.
-    LaunchedEffect(list.map { c -> Triple(c.uri, c.startMs to c.endMs, c.effects.map { it.type.kind }.toSet()) }) {
+    val behindSpans = texts.filter { it.behindPerson }.map { it.startMs to it.endMs }
+    LaunchedEffect(list.map { c -> Triple(c.uri, c.startMs to c.endMs, c.effects.map { it.type.kind }.toSet()) }, behindSpans) {
         aiJob?.cancel()
         aiJob = scope.launch {
-        val need = list.flatMap { c ->
-            val kinds = c.effects.filter { it.enabled }.map { it.type.kind }.toSet()
+        val need = list.flatMapIndexed { i, c ->
+            val kinds = c.effects.filter { it.enabled }.map { it.type.kind }.toMutableSet()
+            // Клип под текстом «за человеком» — тоже нужна маска.
+            if (behindSpans.any { (a, b) -> a < starts[i] + c.lengthMs && b > starts[i] }) kinds += FxKind.PERSON
             listOfNotNull(
                 if (FxKind.PERSON in kinds && !PersonMasks.isReady(context, c)) c to FxKind.PERSON else null,
                 if (FxKind.DEPTH in kinds && !DepthMaps.isReady(context, c)) c to FxKind.DEPTH else null,
+                if (FxKind.FACE in kinds && !com.vibecut.app.ai.Tracking.isReady(context, c)) c to FxKind.FACE else null,
             )
         }
         for ((c, kind) in need) {
-            val what = if (kind == FxKind.PERSON) "Нейросеть ищет человека" else "Нейросеть строит глубину"
+            val what = when (kind) {
+                FxKind.PERSON -> "Нейросеть ищет человека"
+                FxKind.FACE -> "Нейросеть ищет лицо"
+                else -> "Нейросеть строит глубину"
+            }
             try {
                 aiProgress = what to 0f
                 withContext(Dispatchers.Default) {
                     val cb: (Float) -> Unit = { p -> scope.launch(Dispatchers.Main) { aiProgress = what to p } }
-                    if (kind == FxKind.PERSON) PersonMasks.analyze(context, c, cb) else DepthMaps.analyze(context, c, cb)
+                    when (kind) {
+                        FxKind.PERSON -> PersonMasks.analyze(context, c, cb)
+                        FxKind.FACE -> com.vibecut.app.ai.Tracking.analyze(context, c, cb)
+                        else -> DepthMaps.analyze(context, c, cb)
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -685,14 +711,16 @@ fun EditorScreen(
         }
     }
     val usedTr = Transitions.any(list)
-    LaunchedEffect(usedFx, usedTr) {
-        if ((usedFx == appliedFx && usedTr == appliedTr) || fxBroken) return@LaunchedEffect
+    val usedBehind = texts.any { it.behindPerson }
+    LaunchedEffect(usedFx, usedTr, usedBehind) {
+        if ((usedFx == appliedFx && usedTr == appliedTr && usedBehind == appliedBehind) || fxBroken) return@LaunchedEffect
         appliedFx = usedFx
         appliedTr = usedTr
+        appliedBehind = usedBehind
         val wasPlaying = player.isPlaying
         val idx = player.currentMediaItemIndex
         val pos = player.currentPosition
-        player.setVideoEffects(previewEffects(usedFx, usedTr))
+        player.setVideoEffects(previewEffects(usedFx, usedTr, usedBehind))
         if (player.mediaItemCount > 0) {
             player.stop()
             player.prepare()
@@ -1203,7 +1231,7 @@ fun EditorScreen(
                         }
                         // Анимации под текстом: подписи пользователя остаются сверху.
                         if (motion.isNotEmpty()) Part { MotionPreviewLayer(motion, position, Modifier.fillMaxSize()) }
-                        Part { TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize()) }
+                        Part { TextPreviewLayer(texts, position, selectedText, Modifier.fillMaxSize(), hideBehind = !fxBroken) }
                     }
                 }
             }
@@ -2696,6 +2724,28 @@ private fun videoAspectOf(context: android.content.Context, uri: android.net.Uri
     } finally {
         r.release()
     }
+}
+
+/** Текст «за человеком» для кадра превью us (GL-поток): клип по времени исходника, маска, время проекта и движение. */
+private fun previewTextBehind(
+    ctx: android.content.Context, st: PreviewFx, hint: Int, us: Long, texts: List<com.vibecut.app.model.TextLayer>,
+): com.vibecut.app.export.TextBehindFrame? {
+    if (texts.isEmpty()) return null
+    val srcMs = us / 1000
+    var best = -1
+    for (i in st.clips.indices) {
+        val c = st.clips[i]
+        if (srcMs < c.startMs - 40 || srcMs > c.endMs + 40) continue
+        if (best < 0 || kotlin.math.abs(i - hint) < kotlin.math.abs(best - hint)) best = i
+    }
+    if (best < 0) return null
+    val c = st.clips[best]
+    val clipMs = c.outOffsetAt((srcMs - c.startMs).coerceIn(0L, c.sourceLengthMs))
+    val start = st.starts.getOrElse(best) { 0L }
+    return com.vibecut.app.export.TextBehindFrame(
+        PersonMasks.maskAt(ctx, c, srcMs), texts, start + clipMs,
+        c.transformAt(clipMs, start, st.beats) + Transitions.frame(st.clips, best, clipMs).move,
+    )
 }
 
 /** Переход для кадра превью с временем us (GL-поток). */

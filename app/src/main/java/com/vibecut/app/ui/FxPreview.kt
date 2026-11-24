@@ -333,6 +333,22 @@ fun FxPreviewCanvas(type: FxType, frame: ImageBitmap?, clock: State<Float>, modi
                 FxType.DUOTONE, FxType.HUE_CYCLE, FxType.INVERT, FxType.POSTERIZE, FxType.PIXELATE, FxType.HALFTONE, FxType.SHARPEN,
                 FxType.NEON_EDGES, FxType.SPLIT_SCREEN, FxType.DOUBLE_EXPOSURE, FxType.VHS, FxType.CRT, FxType.FILM_DUST,
                 FxType.LENS_FLARE, FxType.LIGHT_LEAKS, FxType.VIGNETTE -> fxPreviewStyle(type, img, box, t, wave)
+                FxType.BG_BW -> {
+                    drawFrameCover(img, box, filter = ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1f - wave) }))
+                    clipPath(ovalPath) { drawFrameCover(img, box) }
+                }
+                FxType.BG_REPLACE -> {
+                    drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF7C5CFF), Color(0xFFFF8A3A)), box.top, box.bottom), box.topLeft, box.size)
+                    clipPath(ovalPath) { drawFrameCover(img, box) }
+                }
+                FxType.PERSON_TRAIL -> {
+                    drawFrameCover(img, box)
+                    for (k in 3 downTo 1) translate(-w * 0.08f * k * wave, 0f) { clipPath(ovalPath) { drawFrameCover(img, box, 0.25f * (4 - k)) } }
+                }
+                FxType.FACE_ZOOM -> {
+                    // Наезд на «лицо» в верхней трети и обратно.
+                    scale(1f + 0.6f * wave, Offset(box.center.x, box.top + h * 0.33f)) { drawFrameCover(img, box) }
+                }
                 FxType.DEPTH_BLUR -> {
                     softBlur(img, box, w * 0.045f)
                     // Резкость на среднем плане, плавно «переезжает» сверху вниз.

@@ -167,16 +167,19 @@ private class TileProgram(
  * в transformEffect: масштаб (с растяжением по высоте), пропорции, поворот, обратно, сдвиг.
  */
 internal fun inverseMotion(t: Transform, aspect: Float): FloatArray {
-    val m = Matrix().apply {
-        postScale(t.scale, t.scale * t.sy)
-        postScale(aspect, 1f)
-        postRotate(-t.rotation)
-        postScale(1f / aspect, 1f)
-        postTranslate(2f * t.x, -2f * t.y)
-    }
+    val m = motionMatrix(t, aspect)
     val inv = Matrix()
     if (!m.invert(inv)) inv.reset()
     val v = FloatArray(9)
     inv.getValues(v)
     return v
+}
+
+/** Прямая матрица движения в NDC кадра — ровно как в transformEffect (одна на «Плитку» и текст за человеком). */
+internal fun motionMatrix(t: Transform, aspect: Float): Matrix = Matrix().apply {
+    postScale(t.scale, t.scale * t.sy)
+    postScale(aspect, 1f)
+    postRotate(-t.rotation)
+    postScale(1f / aspect, 1f)
+    postTranslate(2f * t.x, -2f * t.y)
 }
