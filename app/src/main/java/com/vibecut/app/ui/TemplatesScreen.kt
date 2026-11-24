@@ -50,7 +50,7 @@ import kotlin.math.sin
 
 /** Вкладка «Шаблоны»: сетка анимированных обложек; по нажатию — карточка с кнопкой «Использовать шаблон». */
 @Composable
-fun TemplatesScreen(onUse: (EditTemplate) -> Unit, modifier: Modifier = Modifier) {
+fun TemplatesScreen(onUse: (EditTemplate) -> Unit, modifier: Modifier = Modifier, onRepeatEdit: () -> Unit = {}) {
     var open by remember { mutableStateOf<EditTemplate?>(null) }
     Box(modifier.fillMaxSize().background(VC.Bg)) {
         LazyVerticalGrid(
@@ -64,6 +64,16 @@ fun TemplatesScreen(onUse: (EditTemplate) -> Unit, modifier: Modifier = Modifier
                 Column {
                     Text("Шаблоны", color = VC.Fg, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Text("Готовые стили: выберите, добавьте видео и музыку", color = VC.Mute, fontSize = 13.sp)
+                }
+            }
+            // «Повторить эдит»: шаблон из чужого ролика.
+            item(span = { GridItemSpan(2) }) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(VC.Card)
+                        .clickable { onRepeatEdit() }.padding(16.dp),
+                ) {
+                    Text("Повторить эдит", color = VC.Lime, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Разберу чужой ролик по кадрам — склейки, переходы, зумы, тряску, биты — и сделаю из него шаблон", color = VC.Mute, fontSize = 13.sp)
                 }
             }
             items(TEMPLATES, key = { it.id }) { t -> TplCard(t) { open = t } }

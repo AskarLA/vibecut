@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
                 var work by remember { mutableStateOf<Pair<String, Float>?>(null) }
                 var workJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                 var showDiag by remember { mutableStateOf(false) }
+                var showRepeat by remember { mutableStateOf(false) }
                 var pendingTemplate by remember { mutableStateOf<EditTemplate?>(null) }
                 var pendingVideos by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
                 // «Лучшие моменты»: выбранное длинное видео.
@@ -240,7 +241,8 @@ class MainActivity : ComponentActivity() {
                                             toast("Выберите видео для шаблона «${t.title}»")
                                             pickTemplateVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                                         },
-                                        modifier = Modifier.fillMaxSize().statusBarsPadding()
+                                        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+                                        onRepeatEdit = { showRepeat = true },
                                     )
                                     HomeTab.PROFILE -> ProfileScreen(
                                         projectsCount = projects.size,
@@ -270,6 +272,10 @@ class MainActivity : ComponentActivity() {
                                 onShowAd = { done -> ads.show(this@MainActivity, onReward = {}, onFinished = done) },
                             )
                         }
+                    }
+                    if (showRepeat && openId == null) {
+                        BackHandler { showRepeat = false }
+                        com.vibecut.app.ui.RepeatEditScreen(onBack = { showRepeat = false }, modifier = Modifier.fillMaxSize().statusBarsPadding())
                     }
                     if (showDiag && openId == null) {
                         BackHandler { showDiag = false }
