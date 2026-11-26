@@ -86,6 +86,12 @@ fun HighlightsScreen(
     var count by remember { mutableStateOf(5) }
     var query by remember { mutableStateOf("") }
     var lang by remember { mutableStateOf(com.vibecut.app.audio.Subtitles.Lang.RU) }
+    // «Умный выбор»: нейросеть на телефоне. Скачивается один раз.
+    var llmReady by remember { mutableStateOf(com.vibecut.app.ai.LocalLlm.isReady(context)) }
+    var smart by remember { mutableStateOf(true) }
+    var llmProgress by remember { mutableStateOf<Float?>(null) }
+    var llmJob by remember { mutableStateOf<Job?>(null) }
+    var llmError by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableFloatStateOf(0f) }
     var label by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -109,7 +115,7 @@ fun HighlightsScreen(
         stage = HlStage.ANALYZING
         job = scope.launch {
             try {
-                val res = Highlights.analyze(context, uri, mode, lengthSec * 1000L, count, query, lang) { p, text ->
+                val res = Highlights.analyze(context, uri, mode, lengthSec * 1000L, count, query, lang, smart = smart && llmReady) { p, text ->
                     progress = p; label = text
                 }
                 found = res
@@ -172,6 +178,30 @@ fun HighlightsScreen(
                 count = count, onCount = { count = it },
                 error = error, onPick = onPickVideo, onFind = ::find,
                 query = query, onQuery = { query = it }, lang = lang, onLang = { lang = it },
+                llm = {
+                    HlSmart(
+                        ready = llmReady, on = smart, progress = llmProgress, error = llmError,
+                        onToggle = { smart = it },
+                        onDownload = {
+                            llmError = null
+                            llmProgress = 0f
+                            llmJob = scope.launch {
+                                try {
+                                    com.vibecut.app.ai.LocalLlm.download(context) { p -> scope.launch { llmProgress = p } }
+                                    llmReady = com.vibecut.app.ai.LocalLlm.isReady(context)
+                                } catch (e: CancellationException) {
+                                    llmError = "Скачивание остановлено — продолжится с того же места"
+                                } catch (e: Exception) {
+                                    llmError = "Не получилось скачать: ${e.message}. Проверьте интернет — продолжится с того же места."
+                                } finally {
+                                    llmProgress = null
+                                }
+                            }
+                        },
+                        onCancel = { llmJob?.cancel() },
+                        onDelete = { com.vibecut.app.ai.LocalLlm.delete(context); llmReady = false },
+                    )
+                },
             )
             HlStage.ANALYZING, HlStage.CREATING -> Column(
                 Modifier.fillMaxSize().padding(24.dp),
@@ -225,6 +255,7 @@ private fun HlSetup(
     query: String = "", onQuery: (String) -> Unit = {},
     lang: com.vibecut.app.audio.Subtitles.Lang = com.vibecut.app.audio.Subtitles.Lang.RU,
     onLang: (com.vibecut.app.audio.Subtitles.Lang) -> Unit = {},
+    llm: @Composable () -> Unit = {},
 ) {
     var editQuery by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -295,11 +326,51 @@ private fun HlSetup(
                 )
             }
             if (editQuery) TextEditDialog("Что найти в видео", query, maxLen = 80, onChange = onQuery, onDone = { editQuery = false })
+            llm()
         }
 
         Spacer(Modifier.height(4.dp))
         HlButton("Найти моменты", primary = true, enabled = videoUri != null, onClick = onFind)
         if (videoUri == null) Text("Сначала выберите видео", color = VC.Mute, fontSize = 13.sp)
+    }
+}
+
+/**
+ * «Умный выбор»: маленькая нейросеть прямо на телефоне читает расшифровку и выбирает законченные, интересные
+ * моменты. Бесплатно и без интернета после скачивания (~630 МБ один раз).
+ */
+@Composable
+private fun HlSmart(
+    ready: Boolean, on: Boolean, progress: Float?, error: String?,
+    onToggle: (Boolean) -> Unit, onDownload: () -> Unit, onCancel: () -> Unit, onDelete: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(VC.Card).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Умный выбор моментов", color = VC.Fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Нейросеть на телефоне читает речь и выбирает законченные, интересные куски. Без интернета и бесплатно.", color = VC.Mute, fontSize = 12.sp, lineHeight = 15.sp)
+            }
+            if (ready) androidx.compose.material3.Switch(
+                checked = on, onCheckedChange = onToggle,
+                colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = VC.Ink, checkedTrackColor = VC.Lime),
+            )
+        }
+        when {
+            progress != null -> {
+                Text("Скачиваю нейросеть… ${(progress * 100).toInt()}%", color = VC.Fg, fontSize = 13.sp)
+                androidx.compose.material3.LinearProgressIndicator(progress = { progress }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
+                HlButton("Остановить", primary = false, onClick = onCancel)
+            }
+            !ready -> HlButton("Скачать нейросеть · ${com.vibecut.app.ai.LocalLlm.DOWNLOAD_MB} МБ, один раз", primary = false, onClick = onDownload)
+            else -> Text(
+                "Нейросеть скачана. Удалить (${com.vibecut.app.ai.LocalLlm.DOWNLOAD_MB} МБ)",
+                color = VC.Mute, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onDelete).padding(vertical = 6.dp),
+            )
+        }
+        error?.let { Text(it, color = VC.Fx, fontSize = 12.sp) }
     }
 }
 

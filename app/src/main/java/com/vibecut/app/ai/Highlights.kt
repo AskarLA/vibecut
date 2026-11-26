@@ -1,5 +1,8 @@
 package com.vibecut.app.ai
 
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaCodec
@@ -102,6 +105,8 @@ object Highlights {
         /** «Что найти» словами: моменты, где об этом говорят, получают большой плюс. Пусто — без запроса. */
         query: String = "",
         lang: Subtitles.Lang = Subtitles.Lang.RU,
+        /** «Умный выбор»: маленькая нейросеть на телефоне переоценивает кандидатов (если она скачана). */
+        smart: Boolean = false,
         onProgress: (Float, String) -> Unit,
     ): List<Highlight> = withContext(Dispatchers.IO) {
         val clip = Clip.load(context, uri) ?: error("Не удалось открыть видео")
@@ -151,7 +156,29 @@ object Highlights {
             emptyList() // без модели — ранжируем по энергии и паузам
         }
         onProgress(0.92f, "Ищу лучшие куски…")
-        val res = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count, query)
+        val useLlm = smart && lines.isNotEmpty() && LocalLlm.isReady(context)
+        val res = if (!useLlm) rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count, query)
+        else {
+            // Кандидатов втрое больше; нейросеть оценивает каждого по его расшифровке.
+            val cands = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count * 3, query)
+            val rates = ArrayList<Float?>()
+            try {
+                LocalLlm.Model(context).use { m ->
+                    cands.forEachIndexed { k, h ->
+                        coroutineContext.ensureActive()
+                        onProgress(0.92f + 0.07f * k / cands.size, "Нейросеть оценивает момент ${k + 1} из ${cands.size}…")
+                        val text = lines.filter { it.endMs > h.startMs && it.startMs < h.endMs }.joinToString(" ") { it.text }
+                        rates += if (text.isBlank()) null else m.rateMoment(text)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Нейросеть не поднялась (мало памяти и т. п.) — обычный выбор по правилам.
+                com.vibecut.app.util.Diagnostics.log("ИИ-нарезка", "умный выбор: ${e.message}", e)
+            }
+            if (rates.size == cands.size) rerank(cands, rates, count) else cands.take(count)
+        }
         for (h in res) {
             transcripts[tKey(uri, h.startMs, h.endMs)] = lines.filter { it.endMs > h.startMs && it.startMs < h.endMs }
         }
@@ -162,6 +189,22 @@ object Highlights {
     // ======================================================================================
     // Чистые функции оценки (без Android) — их проверяет HighlightsTest
     // ======================================================================================
+
+    /**
+     * Итог «умного выбора»: половина — оценка по правилам (нормированная среди кандидатов), половина — оценка
+     * нейросети 1…9. Кандидат без оценки нейросети остаётся со своей оценкой по правилам. Берём count лучших.
+     */
+    fun rerank(cands: List<Highlight>, llm: List<Float?>, count: Int): List<Highlight> {
+        if (cands.isEmpty()) return cands
+        val lo = cands.minOf { it.score }
+        val hi = cands.maxOf { it.score }
+        val norm = { s: Float -> if (hi - lo < 1e-6f) 1f else (s - lo) / (hi - lo) }
+        return cands.mapIndexed { i, h ->
+            val r = llm.getOrNull(i)
+            if (r == null) h to norm(h.score)
+            else h.copy(reasons = (listOf("Нейросеть: ${Math.round(r)} из 9") + h.reasons).take(4)) to (0.5f * norm(h.score) + 0.5f * ((r - 1f) / 8f).coerceIn(0f, 1f))
+        }.sortedByDescending { it.second }.take(count).map { (h, s) -> h.copy(score = s) }
+    }
 
     /** Основы слов запроса (первые 5 букв слов от 3 букв): ловят падежи и формы — «деньги» найдёт «деньгах». */
     fun queryStems(query: String): List<String> =
