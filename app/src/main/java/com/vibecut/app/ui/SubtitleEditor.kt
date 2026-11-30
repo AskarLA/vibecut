@@ -20,7 +20,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -120,11 +119,11 @@ private fun SubList(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                timeLabel(l.startMs), color = if (playing) VC.Lime else VC.Mute, fontSize = 12.sp,
+                timeLabel(l.startMs), color = if (playing) VC.LimeFg else VC.Mute, fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace, modifier = Modifier.width(52.dp),
             )
             Text(
-                phraseText(l, if (isEditing) VC.Lime else VC.Fg), fontSize = 14.sp,
+                phraseText(l, if (isEditing) VC.LimeFg else VC.Fg), fontSize = 14.sp,
                 modifier = Modifier.weight(1f), maxLines = 2,
             )
             Box(
@@ -172,7 +171,7 @@ private fun phraseText(l: TextLayer, base: Color) = buildAnnotatedString {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubStyle(texts: List<TextLayer>, sample: TextLayer, onChange: (List<TextLayer>) -> Unit) {
-    val colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+    val colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
     fun set(style: TextLayer) = onChange(TextLayers.applySubtitleStyle(texts, style))
     val base = TextLayers.subtitle(0, "", 0, 0)
 
@@ -243,7 +242,7 @@ private fun SubTranslate(texts: List<TextLayer>, onChange: (List<TextLayer>) -> 
     val p = progress
     if (p != null) {
         Text("Перевожу… ${(p * 100).roundToInt()}%", color = VC.Fg, fontSize = 13.sp)
-        LinearProgressIndicator(progress = { p }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(progress = { p }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
     } else {
         VcButton("Перевести субтитры", Modifier.fillMaxWidth(), enabled = from != to) {
             val before = texts

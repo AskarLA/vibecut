@@ -36,7 +36,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -210,7 +209,7 @@ fun MotionEditPanel(
     onDelete: () -> Unit,
     onDone: () -> Unit,
 ) {
-    val sliders = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+    val sliders = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
     val doc = Motion.docOf(layer)
     val template = MotionTemplates.byId(layer.templateId)
     Column(

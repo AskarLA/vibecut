@@ -16,7 +16,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +39,7 @@ fun HomeTabBar(selected: HomeTab, onSelect: (HomeTab) -> Unit, modifier: Modifie
         Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             for (tab in HomeTab.entries) {
                 val on = tab == selected
-                val color = if (on) VC.Lime else VC.Mute
+                val color = if (on) VC.LimeFg else VC.Mute
                 Column(
                     Modifier.weight(1f).height(64.dp).clickable { onSelect(tab) },
                     horizontalAlignment = Alignment.CenterHorizontally,

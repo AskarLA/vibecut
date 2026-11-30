@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -107,7 +106,7 @@ private fun OptionRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = (if (accent) VC.Ink else VC.Lime).copy(alpha = alpha), modifier = Modifier.size(28.dp))
+        Icon(icon, null, tint = (if (accent) VC.Ink else VC.LimeFg).copy(alpha = alpha), modifier = Modifier.size(28.dp))
         Spacer(Modifier.width(12.dp))
         Column {
             Text(title, color = fg.copy(alpha = alpha), fontWeight = FontWeight.Bold, fontSize = 15.sp)

@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -166,7 +165,7 @@ fun KeyframePanel(
         when (tab) {
             0 -> {
                 val t = Keyframes.at(keys, playheadMs)
-                val colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+                val colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
                 // Обычный режим — ключ на все свойства сразу; раздельный — только на то, что двигают.
                 fun set(p: KProp, v: Float) = onKeysChange(
                     Keyframes.upsert(keys, playheadMs, p.write(t, v), mask = if (separate) KProp.maskOf(p) else KProp.ALL)

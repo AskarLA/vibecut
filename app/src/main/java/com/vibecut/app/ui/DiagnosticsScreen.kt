@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,7 +112,7 @@ fun DiagnosticsScreen(firstClipUri: Uri?, onBack: () -> Unit) {
                         errors = Diagnostics.entries
                     }
                 }
-                progress?.let { Text(it, color = VC.Lime, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
+                progress?.let { Text(it, color = VC.LimeFg, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
             }
             tests.forEach { (k, v) -> DiagLine(k, v, status = true) }
         }
@@ -199,7 +198,7 @@ private fun DiagButton(text: String, primary: Boolean = false, enabled: Boolean 
     ) {
         Text(
             text,
-            color = if (primary) VC.Ink else if (enabled) VC.Lime else VC.Mute,
+            color = if (primary) VC.Ink else if (enabled) VC.LimeFg else VC.Mute,
             fontSize = 14.sp, fontWeight = FontWeight.Bold,
         )
     }

@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -149,7 +148,7 @@ private fun VoSlider(title: String, value: Float, onChange: (Float) -> Unit) {
         Text(title, color = VC.Mute, fontSize = 12.sp, modifier = Modifier.width(76.dp))
         Slider(
             value = value, onValueChange = onChange, valueRange = 0.5f..2f,
-            colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
+            colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line),
             modifier = Modifier.weight(1f).heightIn(min = 44.dp)
         )
         Spacer(Modifier.width(8.dp))

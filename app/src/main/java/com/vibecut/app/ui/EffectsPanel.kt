@@ -32,7 +32,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -165,7 +164,7 @@ private fun EfList(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text("Тряска", color = VC.Fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        Text(shakeName ?: "Нет", color = if (shakeName != null) VC.Lime else VC.Mute, fontSize = 13.sp)
+        Text(shakeName ?: "Нет", color = if (shakeName != null) VC.LimeFg else VC.Mute, fontSize = 13.sp)
         Text("  ›", color = VC.Mute, fontSize = 16.sp)
     }
 
@@ -181,7 +180,7 @@ private fun EfList(
                 e.type.title, color = if (e.enabled) VC.Fg else VC.Mute, fontSize = 14.sp,
                 modifier = Modifier.weight(1f)
             )
-            if (e.hasKeys) Text("◆ ", color = VC.Lime, fontSize = 13.sp)
+            if (e.hasKeys) Text("◆ ", color = VC.LimeFg, fontSize = 13.sp)
             Switch(
                 checked = e.enabled, onCheckedChange = { onToggle(e) },
                 colors = SwitchDefaults.colors(
@@ -213,7 +212,7 @@ private fun EfEdit(
     Row(
         Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).clickable { onBack() }.padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically
-    ) { Text("‹ Эффекты", color = VC.Lime, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+    ) { Text("‹ Эффекты", color = VC.LimeFg, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
 
     Column {
         Text(effect.type.title, color = VC.Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -243,7 +242,7 @@ private fun EfEdit(
     Column(Modifier.clip(RoundedCornerShape(12.dp)).background(VC.Card).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Время в клипе", color = VC.Fg, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            Text("%.2f с".format(playheadMs / 1000f), color = VC.Lime, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            Text("%.2f с".format(playheadMs / 1000f), color = VC.LimeFg, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
         }
         Slider(
             value = playheadMs.coerceIn(0L, clipLengthMs).toFloat(),
@@ -327,7 +326,7 @@ private fun EfParamRow(
             value = v.coerceIn(spec.min, spec.max),
             onValueChange = { onUpdate(Fx.setValue(effect, spec.id, playheadMs, it)) },
             valueRange = spec.min..spec.max,
-            colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
+            colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line),
             modifier = Modifier.height(44.dp)
         )
         if (animated) {

@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
+import com.vibecut.app.ui.Text
 import com.vibecut.app.ui.HighlightsScreen
 import com.vibecut.app.util.keepReadAccess
 import com.vibecut.app.audio.BeatAnalyzer
@@ -35,6 +35,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,11 +76,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Тёмная тема всегда: светлые значки в статус-баре.
+        // Язык и тема из профиля — до первого кадра; значки статус-бара под цвет темы.
+        com.vibecut.app.ui.I18n.init(this)
+        val clear = android.graphics.Color.TRANSPARENT
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = if (VC.dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear),
+            navigationBarStyle = if (VC.dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear),
         )
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(VC.Bg.toArgb()))
         // Пока PRO выключен, покупки и реклама не запускаются вовсе (реклама грузила телефон в фоне).
         billing = BillingManager(applicationContext).also { if (Features.PRO_ENABLED) it.start() }
         ads = RewardedAds(applicationContext)
@@ -164,7 +168,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(Unit) {
-                    billing.messages.collect { Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show() }
+                    billing.messages.collect { Toast.makeText(this@MainActivity, com.vibecut.app.ui.tr(it), Toast.LENGTH_SHORT).show() }
                 }
                 LaunchedEffect(isPro) { if (Features.PRO_ENABLED && !isPro) ads.preload() }
 
@@ -258,7 +262,7 @@ class MainActivity : ComponentActivity() {
                             HomeTabBar(selected = tab, onSelect = { tab = it })
                         }
                         p == null -> Box(Modifier.fillMaxSize().background(VC.Bg), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = VC.Lime)
+                            CircularProgressIndicator(color = VC.LimeFg)
                         }
                         else -> {
                             BackHandler(enabled = !showPro) { closeProject() }
@@ -289,9 +293,9 @@ class MainActivity : ComponentActivity() {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(what, color = VC.Fg, fontSize = 16.sp)
                                 Spacer(Modifier.height(10.dp))
-                                Text("${(p * 100).toInt()}%", color = VC.Lime, fontSize = 32.sp)
+                                Text("${(p * 100).toInt()}%", color = VC.LimeFg, fontSize = 32.sp)
                                 Spacer(Modifier.height(10.dp))
-                                LinearProgressIndicator(progress = { p }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(240.dp))
+                                LinearProgressIndicator(progress = { p }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.width(240.dp))
                                 Spacer(Modifier.height(18.dp))
                                 VcButton("Отмена", primary = false) { workJob?.cancel(); work = null; toast("Сборка шаблона отменена") }
                             }
@@ -299,7 +303,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (busy) {
                         Box(Modifier.fillMaxSize().background(VC.Bg.copy(alpha = .8f)), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = VC.Lime)
+                            CircularProgressIndicator(color = VC.LimeFg)
                         }
                     }
                     if (showPro) {
@@ -322,7 +326,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    private fun toast(text: String) = Toast.makeText(this, com.vibecut.app.ui.tr(text), Toast.LENGTH_SHORT).show()
 
     /** Кадр из начала первого клипа для карточки проекта. Только в фоновом потоке. */
     private fun thumbnail(p: Project): Bitmap? {

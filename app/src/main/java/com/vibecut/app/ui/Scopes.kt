@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -243,9 +242,9 @@ private fun DrawScope.scDrawVector(d: ScData) {
     for ((name, c, _) in targets) {
         val p = px(c.first, c.second, c.third)
         drawRect(Color.White.copy(alpha = 0.45f), Offset(p.x - 3f, p.y - 3f), Size(6f, 6f), style = Stroke(1f))
-        nc.drawText(name, p.x + 5f, p.y + 3f, paint)
+        nc.drawText(tr(name), p.x + 5f, p.y + 3f, paint)
     }
-    nc.drawText("кожа", skin.x - 8f, skin.y - 3f, paint)
+    nc.drawText(tr("кожа"), skin.x - 8f, skin.y - 3f, paint)
 }
 
 private fun DrawScope.scDrawHist(d: ScData) {

@@ -28,7 +28,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -132,7 +131,7 @@ private fun PgCard(
             }
             Text(
                 pgDuration(p.durationMs),
-                color = VC.Fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace,
+                color = VC.OnDark, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace,
                 modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
                     .clip(RoundedCornerShape(7.dp)).background(Color.Black.copy(alpha = .6f))
                     .padding(horizontal = 7.dp, vertical = 3.dp)
@@ -145,7 +144,7 @@ private fun PgCard(
                     Box(
                         Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = .45f)),
                         contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Rounded.MoreHoriz, "Меню проекта", tint = VC.Fg, modifier = Modifier.size(20.dp)) }
+                    ) { Icon(Icons.Rounded.MoreHoriz, "Меню проекта", tint = VC.OnDark, modifier = Modifier.size(20.dp)) }
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = VC.Card) {
                     DropdownMenuItem(
@@ -193,7 +192,7 @@ private fun PgCard(
                 TextButton(
                     onClick = { renaming = false; onRename(p.id, text.trim()) },
                     enabled = text.isNotBlank()
-                ) { Text("Сохранить", color = if (text.isNotBlank()) VC.Lime else VC.Mute, fontWeight = FontWeight.Bold) }
+                ) { Text("Сохранить", color = if (text.isNotBlank()) VC.LimeFg else VC.Mute, fontWeight = FontWeight.Bold) }
             },
         )
     }
@@ -239,7 +238,7 @@ private fun pgDate(t: Long): String {
     if (diff < 60_000) return "Только что"
     if (diff < 3_600_000) return "${diff / 60_000} мин назад"
     if (diff < 86_400_000L * 7 && diff >= 86_400_000L * 2) return "${diff / 86_400_000L} дн назад"
-    val ru = Locale.forLanguageTag("ru")
+    val ru = if (I18n.lang == I18n.Lang.EN) Locale.ENGLISH else Locale.forLanguageTag("ru")
     val d = Date(t)
     val today = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)

@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,11 +135,11 @@ fun BrollPanel(phrase: String?, onInsert: (File, Broll.Video) -> Unit, onDone: (
                             thumbs[v.id]?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                             if (downloading == v.id) {
                                 Box(Modifier.fillMaxSize().background(Color(0x990E0F0C)), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(progress = { dlProgress }, color = VC.Lime, trackColor = VC.Line)
+                                    CircularProgressIndicator(progress = { dlProgress }, color = VC.LimeFg, trackColor = VC.Line)
                                 }
                             }
                             Text(
-                                "${v.durationSec} с", color = VC.Fg, fontSize = 11.sp,
+                                "${v.durationSec} с", color = VC.OnDark, fontSize = 11.sp,
                                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp))
                                     .background(Color(0x990E0F0C)).padding(horizontal = 6.dp, vertical = 2.dp),
                             )

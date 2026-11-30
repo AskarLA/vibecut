@@ -33,7 +33,6 @@ import androidx.compose.material3.SliderColors
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -162,7 +161,7 @@ fun TextPanel(
     onDone: () -> Unit,
     positionMs: Long = 0L,
 ) {
-    val colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+    val colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
     val minLen = 500L
     val maxMs = projectMs.coerceAtLeast(minLen)
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -420,7 +419,7 @@ internal fun TxtColorPicker(color: Int, onPick: (Int) -> Unit) {
     val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(color, it) }
     // Оттенок помним отдельно: у серых и чёрного он из цвета не восстановить.
     var hue by remember { mutableFloatStateOf(hsv[0]) }
-    val colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+    val colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
     Column {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             TXT_PALETTE.forEach { c ->

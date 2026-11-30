@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,7 +83,7 @@ fun LooksPanel(state: LookState, frame: ImageBitmap?, onChange: (LookState) -> U
         }
     }
     var open by remember { mutableStateOf(false) }
-    val colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+    val colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
     val p = state.params
     // Любая ручная правка превращает лук в «свой».
     fun edit(np: LookParams) = onChange(LookState("custom", np, state.amount))
@@ -111,7 +110,7 @@ fun LooksPanel(state: LookState, frame: ImageBitmap?, onChange: (LookState) -> U
                             if (img != null) Image(img, preset.title, Modifier.fillMaxWidth().height(96.dp), contentScale = ContentScale.Crop)
                         }
                         Text(
-                            preset.title, color = if (selected) VC.Lime else VC.Fg, fontSize = 12.sp, maxLines = 1,
+                            preset.title, color = if (selected) VC.LimeFg else VC.Fg, fontSize = 12.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
                         )
                     }
@@ -227,7 +226,7 @@ private fun LkLutSection(state: LookState, frame: ImageBitmap?, onChange: (LookS
                             .border(1.dp, VC.Lime.copy(alpha = .6f), shape)
                             .clickable { picker.launch(arrayOf("*/*")) },
                         contentAlignment = Alignment.Center,
-                    ) { Text("＋ Импорт\n.cube", color = VC.Lime, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+                    ) { Text("＋ Импорт\n.cube", color = VC.LimeFg, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                 } else {
                     val selected = state.params.lut == e.id
                     Column(
@@ -248,7 +247,7 @@ private fun LkLutSection(state: LookState, frame: ImageBitmap?, onChange: (LookS
                             thumbs[e.id]?.let { Image(it, e.title, Modifier.fillMaxWidth().height(96.dp), contentScale = ContentScale.Crop) }
                         }
                         Text(
-                            e.title, color = if (selected) VC.Lime else VC.Fg, fontSize = 12.sp, maxLines = 1,
+                            e.title, color = if (selected) VC.LimeFg else VC.Fg, fontSize = 12.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
                         )
                     }

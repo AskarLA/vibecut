@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -118,10 +117,10 @@ private fun SbModelPicker(model: WhisperModel, onChange: (WhisperModel) -> Unit)
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text(m.title, color = if (sel) VC.Lime else VC.Fg, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(m.title, color = if (sel) VC.LimeFg else VC.Fg, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Text(sbModelHint(m), color = VC.Mute, fontSize = 12.sp, lineHeight = 16.sp)
             }
-            if (sel) Text("✓", color = VC.Lime, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (sel) Text("✓", color = VC.LimeFg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -143,7 +142,7 @@ private fun SbProgress(title: String, p: Float) {
     }
     LinearProgressIndicator(
         progress = { p.coerceIn(0f, 1f) },
-        color = VC.Lime, trackColor = VC.Line,
+        color = VC.LimeFg, trackColor = VC.Line,
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
     )
 }

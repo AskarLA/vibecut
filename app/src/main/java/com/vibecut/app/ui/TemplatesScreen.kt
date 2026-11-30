@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,7 +71,7 @@ fun TemplatesScreen(onUse: (EditTemplate) -> Unit, modifier: Modifier = Modifier
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(VC.Card)
                         .clickable { onRepeatEdit() }.padding(16.dp),
                 ) {
-                    Text("Повторить эдит", color = VC.Lime, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Повторить эдит", color = VC.LimeFg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text("Разберу чужой ролик по кадрам — склейки, переходы, зумы, тряску, биты — и сделаю из него шаблон", color = VC.Mute, fontSize = 13.sp)
                 }
             }

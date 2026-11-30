@@ -31,7 +31,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -128,7 +127,7 @@ fun FxBrowser(frame: ImageBitmap?, onAdd: (FxType) -> Unit) {
                             FxFavorites.save(ctx, favs)
                         },
                         contentAlignment = Alignment.Center
-                    ) { Text(if (fav) "★" else "☆", color = if (fav) VC.Lime else VC.Fg, fontSize = 20.sp) }
+                    ) { Text(if (fav) "★" else "☆", color = if (fav) VC.LimeFg else VC.Fg, fontSize = 20.sp) }
                 }
             }
             if (row.size == 1) Spacer(Modifier.weight(1f))
@@ -155,7 +154,7 @@ fun FxPresetRow(
                 .clickable { onSave() }.padding(10.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            Text("＋ Сохранить", color = VC.Lime, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("＋ Сохранить", color = VC.LimeFg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Text("эффекты, ключи и скорость клипа", color = VC.Mute, fontSize = 11.sp, lineHeight = 13.sp)
         }
         presets.forEach { p ->

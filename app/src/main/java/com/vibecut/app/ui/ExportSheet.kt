@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,7 +125,7 @@ fun ExportSheet(
                     Text(s.summary, color = VC.Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Text(String.format(Locale.US, "%.1f Мбит/с", s.videoBitrate / 1_000_000f), color = VC.Mute, fontSize = 12.sp)
                 }
-                Text("≈ ${sizeLabel(s.estimateBytes(durationMs))}", color = VC.Lime, fontFamily = FontFamily.Monospace, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("≈ ${sizeLabel(s.estimateBytes(durationMs))}", color = VC.LimeFg, fontFamily = FontFamily.Monospace, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
             if (aiNote != null) {
                 // Слоумо нейросетью — самое долгое при экспорте: даём выбрать скорость или чёткость.

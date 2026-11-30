@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -157,7 +156,7 @@ private fun GrSegmented(items: List<String>, selected: Int, onSelect: (Int) -> U
 
 @Composable
 private fun grSliderColors() = SliderDefaults.colors(
-    thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line,
+    thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line,
 )
 
 /** Подпись + значение; двойной тап по подписи вызывает [onReset]. */
@@ -225,7 +224,7 @@ private fun GrWheelsTab(grade: ColorGrade, onChange: (ColorGrade) -> Unit) {
                             Modifier.height(44.dp).clip(RoundedCornerShape(10.dp))
                                 .clickable { onChange(apply(ColorWheel())) }.padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
-                        ) { Text("Сброс", color = VC.Lime, fontSize = 12.sp) }
+                        ) { Text("Сброс", color = VC.LimeFg, fontSize = 12.sp) }
                     }
                 }
             }
@@ -298,7 +297,7 @@ private fun GrCurvesTab(grade: ColorGrade, onChange: (ColorGrade) -> Unit) {
             Modifier.height(44.dp).clip(RoundedCornerShape(10.dp))
                 .clickable { onChange(apply(GradeCurve())) }.padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart
-        ) { Text("Сбросить кривую", color = VC.Lime, fontSize = 13.sp) }
+        ) { Text("Сбросить кривую", color = VC.LimeFg, fontSize = 13.sp) }
     }
 }
 
@@ -391,7 +390,7 @@ private fun GrLooksTab(grade: ColorGrade, onChange: (ColorGrade) -> Unit) {
                                 )
                         )
                         Text(
-                            name ?: "Нет", color = if (sel) VC.Lime else VC.Mute, fontSize = 11.sp,
+                            name ?: "Нет", color = if (sel) VC.LimeFg else VC.Mute, fontSize = 11.sp,
                             maxLines = 1, modifier = Modifier.padding(vertical = 4.dp)
                         )
                     }

@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -147,7 +146,7 @@ fun PaywallScreen(
                 ) {
                     Text(
                         "Или посмотреть рекламу — убрать водяной знак с одного видео",
-                        color = VC.Lime, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                        color = VC.LimeFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 8.dp),
                     )
                 }
@@ -186,7 +185,7 @@ private fun Hero() {
         Text(
             buildAnnotatedString {
                 append("Монтируй\n")
-                withStyle(SpanStyle(color = VC.Lime)) { append("без ограничений") }
+                withStyle(SpanStyle(color = VC.LimeFg)) { append("без ограничений") }
             },
             color = VC.Fg, fontSize = 30.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
@@ -229,7 +228,7 @@ private fun CmpRow(label: String, free: String, pro: String, header: Boolean) {
         )
         Text(free, Modifier.width(70.dp), color = VC.Mute, fontSize = if (header) 11.sp else 12.sp,
             textAlign = TextAlign.Center, fontWeight = if (header) FontWeight.Bold else FontWeight.Normal)
-        Text(pro, Modifier.width(70.dp), color = VC.Lime, fontSize = if (header) 11.sp else 12.sp,
+        Text(pro, Modifier.width(70.dp), color = VC.LimeFg, fontSize = if (header) 11.sp else 12.sp,
             textAlign = TextAlign.Center, fontWeight = if (header) FontWeight.Bold else FontWeight.SemiBold)
     }
 }
@@ -253,7 +252,7 @@ private fun PlanCard(o: PlanOffer, selected: Boolean, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(o.plan.title, color = VC.Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 if (o.trialDays > 0) {
-                    Text("${daysText(o.trialDays)} бесплатно", color = VC.Lime, fontSize = 12.sp)
+                    Text("${daysText(o.trialDays)} бесплатно", color = VC.LimeFg, fontSize = 12.sp)
                 }
             }
             Column(horizontalAlignment = Alignment.End) {

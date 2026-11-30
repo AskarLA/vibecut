@@ -21,7 +21,6 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +29,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.app.Activity
+import androidx.compose.ui.platform.LocalContext
 import com.vibecut.app.BuildConfig
 
 @Composable
@@ -55,6 +56,30 @@ fun ProfileScreen(projectsCount: Int, onOpenDiagnostics: () -> Unit, onClearCach
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Проектов", color = VC.Mute, fontSize = 14.sp)
                 Text("$projectsCount", color = VC.Fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Тема и язык: экран пересоздаётся, чтобы новые цвета и тексты применились везде сразу.
+        val ctx = LocalContext.current
+        ProfTitle("Оформление")
+        ProfCard {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Тема", color = VC.Fg, fontSize = 15.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    I18n.Theme.entries.forEach { t ->
+                        VcChip(t.label, selected = I18n.theme == t) {
+                            if (I18n.theme != t) { I18n.setTheme(ctx, t); (ctx as? Activity)?.recreate() }
+                        }
+                    }
+                }
+                Text("Язык", color = VC.Fg, fontSize = 15.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    I18n.Lang.entries.forEach { l ->
+                        VcChip(l.label, selected = I18n.lang == l) {
+                            if (I18n.lang != l) { I18n.setLang(ctx, l); (ctx as? Activity)?.recreate() }
+                        }
+                    }
+                }
             }
         }
 
@@ -103,7 +128,7 @@ private fun ProfRow(title: String, value: String?, icon: ImageVector?, onClick: 
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) Icon(icon, null, tint = VC.Lime, modifier = Modifier.padding(end = 12.dp).size(22.dp))
+        if (icon != null) Icon(icon, null, tint = VC.LimeFg, modifier = Modifier.padding(end = 12.dp).size(22.dp))
         Text(title, color = VC.Fg, fontSize = 15.sp, modifier = Modifier.weight(1f))
         if (value != null) Text(value, color = VC.Mute, fontSize = 13.sp)
         if (onClick != null) Icon(Icons.Rounded.ChevronRight, null, tint = VC.Mute)

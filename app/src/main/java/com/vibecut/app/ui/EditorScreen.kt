@@ -129,7 +129,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1168,7 +1167,7 @@ fun EditorScreen(
                 contentAlignment = Alignment.Center
             ) {
                 if (clips == null) {
-                    CircularProgressIndicator(color = VC.Lime)
+                    CircularProgressIndicator(color = VC.LimeFg)
                 } else if (list.isEmpty()) {
                     Text("На дорожке нет клипов", color = VC.Mute)
                 } else {
@@ -1288,7 +1287,7 @@ fun EditorScreen(
                         Icon(
                             if (kfHere) VcIcons.Rhombus else VcIcons.RhombusOutline,
                             if (kfHere) "Убрать ключевой кадр" else "Поставить ключевой кадр",
-                            tint = if (kfHere) VC.Lime else VC.Fg
+                            tint = if (kfHere) VC.LimeFg else VC.Fg
                         )
                     }
                     IconButton(onClick = { fullscreen = true }, Modifier.size(40.dp)) {
@@ -1314,7 +1313,7 @@ fun EditorScreen(
                     scrubFraction = null
                 },
                 enabled = list.isNotEmpty(),
-                colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line),
+                colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line),
                 modifier = Modifier.background(VC.Panel).padding(horizontal = 12.dp).height(32.dp)
             )
 
@@ -1573,7 +1572,7 @@ fun EditorScreen(
                             Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
                             Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
                             Tool(Icons.Rounded.CenterFocusStrong, "Автокадр") { autoReframe(selected) }
-                            Tool(Icons.Rounded.GraphicEq, if (sel.denoise) "Шум: убран" else "Шумоподавление", tint = if (sel.denoise) VC.Lime else VC.Fg) {
+                            Tool(Icons.Rounded.GraphicEq, if (sel.denoise) "Шум: убран" else "Шумоподавление", tint = if (sel.denoise) VC.LimeFg else VC.Fg) {
                                 commit(list.toMutableList().also { it[selected] = sel.copy(denoise = !sel.denoise) })
                                 toast = if (!sel.denoise) "Шумоподавление голоса включено (в экспорте)" else "Шумоподавление выключено"
                             }
@@ -1971,7 +1970,7 @@ fun EditorScreen(
                     .background(Color.Black.copy(alpha = .45f)).padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${fmtMs(position)} / ${fmtMs(totalRaw)}", color = VC.Fg, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text("${fmtMs(position)} / ${fmtMs(totalRaw)}", color = VC.OnDark, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Box(
                     Modifier.size(52.dp).clip(CircleShape).background(VC.Lime).clickable {
                         if (player.isPlaying) player.pause() else { if (position >= total - 50) seekGlobal(0); player.play() }
@@ -1982,7 +1981,7 @@ fun EditorScreen(
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     IconButton(onClick = { fullscreen = false }, Modifier.size(44.dp)) {
-                        Icon(Icons.Rounded.FullscreenExit, "Выйти из полного экрана", tint = VC.Fg)
+                        Icon(Icons.Rounded.FullscreenExit, "Выйти из полного экрана", tint = VC.OnDark)
                     }
                 }
             }
@@ -1993,7 +1992,7 @@ fun EditorScreen(
                 Column(Modifier.clip(RoundedCornerShape(14.dp)).background(VC.Card).padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text("$what… ${(p * 100).toInt()}%", color = VC.Fg, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(progress = { p }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(220.dp))
+                    LinearProgressIndicator(progress = { p }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.width(220.dp))
                     Spacer(Modifier.height(6.dp))
                     Text("Отмена", color = VC.Mute, fontSize = 13.sp, modifier = Modifier.clickable { aiJob?.cancel(); aiProgress = null; toast = "Остановлено" }.padding(vertical = 6.dp))
                 }
@@ -2012,7 +2011,7 @@ fun EditorScreen(
         analyzing?.let { p ->
             BlockingCard {
                 Text("Ищем биты", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text("${(p * 100).toInt()}%", color = VC.Lime, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
+                Text("${(p * 100).toInt()}%", color = VC.LimeFg, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
                 LinearProgressIndicator(progress = { p }, color = VC.Aud, trackColor = VC.Line, modifier = Modifier.width(220.dp))
                 Text("Анализ на телефоне, без интернета", color = VC.Mute, fontSize = 12.sp)
             }
@@ -2186,7 +2185,7 @@ private fun Timeline(
                             val label = if (step < 1000L) "%.1fс".format(t / 1000f) else "%d:%02d".format(t / 60000, t / 1000 % 60)
                             // Подпись только если помещается: у края холста ширина для текста была бы
                             // отрицательной, и Compose падал (IllegalArgumentException: maxWidth < minWidth).
-                            if (x + 40.dp.toPx() < size.width) drawText(rulerText, label, Offset(x + 2.dp.toPx(), 0f), style)
+                            if (x + 40.dp.toPx() < size.width) drawText(rulerText, tr(label), Offset(x + 2.dp.toPx(), 0f), style)
                         } else {
                             drawLine(VC.Line, Offset(x, size.height - 3.dp.toPx()), Offset(x, size.height), 1.dp.toPx())
                         }
@@ -2247,7 +2246,7 @@ private fun Timeline(
                             ) {
                                 Text(
                                     "${i + 1} · ${fmtPrecise(shown.lengthMs)}" + (c.speed?.let { " · ${it.name}" } ?: "") +
-                                        (c.shake?.takeUnless { it.isOff }?.let { " · тряска" } ?: ""), color = VC.Fg, fontSize = 11.sp,
+                                        (c.shake?.takeUnless { it.isOff }?.let { " · тряска" } ?: ""), color = VC.OnDark, fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Clip,
                                     // Подложка, чтобы подпись читалась поверх кадров.
                                     modifier = Modifier.background(Color.Black.copy(alpha = .55f), RoundedCornerShape(5.dp)).padding(horizontal = 4.dp)
@@ -2432,7 +2431,7 @@ private fun MusicPanel(
     onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+    val colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
     Column(
         Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -2447,7 +2446,7 @@ private fun MusicPanel(
                     color = VC.Mute, fontSize = 12.sp, fontFamily = FontFamily.Monospace
                 )
             }
-            IconButton(onClick = onBack) { Icon(Icons.Rounded.Check, "Готово", tint = VC.Lime) }
+            IconButton(onClick = onBack) { Icon(Icons.Rounded.Check, "Готово", tint = VC.LimeFg) }
         }
         // Автобит песни: режим меток, ручные метки, пересчёт.
         BeatPanel(music, playheadMusicMs, onMusic, onReanalyze, onBeatsToMarkers)
@@ -2575,7 +2574,7 @@ private fun TrimPanel(clip: Clip, onDone: (Long, Long) -> Unit, onCancel: () -> 
             value = range,
             onValueChange = { r -> if (r.endInclusive - r.start >= Clip.MIN_MS) range = r },
             valueRange = 0f..src,
-            colors = SliderDefaults.colors(thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line)
+            colors = SliderDefaults.colors(thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
@@ -2618,8 +2617,8 @@ private fun ExportOverlay(state: Exporter.State, hasMusic: Boolean, hasWatermark
         when (state) {
             is Exporter.State.Running -> {
                 Text("Экспорт видео", color = VC.Fg, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text("${state.percent}%", color = VC.Lime, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
-                LinearProgressIndicator(progress = { state.percent / 100f }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.width(220.dp))
+                Text("${state.percent}%", color = VC.LimeFg, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(progress = { state.percent / 100f }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.width(220.dp))
                 Text(
                     summary + (if (hasMusic) " · с музыкой" else "") + (if (hasWatermark) " · с водяным знаком" else " · без водяного знака"),
                     color = VC.Mute, fontSize = 12.sp, textAlign = TextAlign.Center

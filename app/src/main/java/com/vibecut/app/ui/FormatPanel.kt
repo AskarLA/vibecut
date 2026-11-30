@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,7 +92,7 @@ internal fun FormatTile(label: String, purpose: String, aspect: Float, selected:
                     .border(BorderStroke(1.5.dp, if (selected) VC.Lime else VC.Mute), RoundedCornerShape(3.dp))
             )
         }
-        Text(label, color = if (selected) VC.Lime else VC.Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(label, color = if (selected) VC.LimeFg else VC.Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Text(purpose, color = VC.Mute, fontSize = 11.sp, lineHeight = 13.sp, textAlign = TextAlign.Center, maxLines = 2)
     }
 }

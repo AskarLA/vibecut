@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,7 +101,7 @@ fun HomeScreen(
             )
             Spacer(Modifier.width(9.dp))
             Text("Vibe", color = VC.Fg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-            Text("Cut", color = VC.Lime, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            Text("Cut", color = VC.LimeFg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             // PRO: у бесплатных — вход на экран подписки, у подписчиков — значок. Пока PRO выключен — кнопки нет.
             if (com.vibecut.app.Features.PRO_ENABLED) Row(
@@ -111,9 +110,9 @@ fun HomeScreen(
                     .clickable { onOpenPro() }.padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.WorkspacePremium, null, tint = VC.Lime, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.WorkspacePremium, null, tint = VC.LimeFg, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (isPro) "PRO ✓" else "PRO", color = VC.Lime, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(if (isPro) "PRO ✓" else "PRO", color = VC.LimeFg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -132,7 +131,7 @@ fun HomeScreen(
             Box(
                 Modifier.size(52.dp).clip(RoundedCornerShape(17.dp)).background(VC.Ink),
                 contentAlignment = Alignment.Center
-            ) { Icon(Icons.Rounded.Add, "Новый проект", tint = VC.Lime, modifier = Modifier.size(28.dp)) }
+            ) { Icon(Icons.Rounded.Add, "Новый проект", tint = VC.LimeFg, modifier = Modifier.size(28.dp)) }
             Spacer(Modifier.width(14.dp))
             Column {
                 Text("Новый проект", color = VC.Ink, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)

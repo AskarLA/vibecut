@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
@@ -159,7 +158,7 @@ fun TransitionPanel(
                 valueRange = Transition.MIN_MS.toFloat()..(if (hi > Transition.MIN_MS) hi.toFloat() else Transition.MIN_MS + 1f),
                 enabled = canSlide,
                 colors = SliderDefaults.colors(
-                    thumbColor = VC.Lime, activeTrackColor = VC.Lime, inactiveTrackColor = VC.Line,
+                    thumbColor = VC.LimeFg, activeTrackColor = VC.LimeFg, inactiveTrackColor = VC.Line,
                     disabledThumbColor = VC.Mute, disabledActiveTrackColor = VC.Line, disabledInactiveTrackColor = VC.Line
                 ),
                 modifier = Modifier.weight(1f).heightIn(min = 44.dp)

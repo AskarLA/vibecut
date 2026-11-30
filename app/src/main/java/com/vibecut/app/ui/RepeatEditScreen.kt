@@ -25,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -117,7 +116,7 @@ fun RepeatEditScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             if (st != null) {
                 Column(Modifier.clip(RoundedCornerShape(14.dp)).background(VC.Card).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${st.first}… ${(st.second * 100).toInt()}%", color = VC.Fg, fontSize = 14.sp)
-                    LinearProgressIndicator(progress = { st.second }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(progress = { st.second }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
                     VcButton("Отменить", primary = false) { job?.cancel() }
                 }
             } else {
@@ -168,7 +167,7 @@ private fun RefTemplateView(t: RefTemplate, onDelete: () -> Unit) {
     t.slots.forEachIndexed { i, s ->
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(VC.Card).padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${i + 1}", color = VC.Lime, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+                Text("${i + 1}", color = VC.LimeFg, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
                 Text("${secs(s.startFrame)}–${secs(s.endFrame)} с · кадры ${s.startFrame}–${s.endFrame - 1}", color = VC.Fg, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 if (s.cutOnBeat) Text("♪", color = RefBeat, fontSize = 14.sp)
             }

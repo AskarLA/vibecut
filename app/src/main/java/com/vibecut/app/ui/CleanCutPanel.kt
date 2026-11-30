@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +56,7 @@ fun CleanCutPanel(
             enabled = !busy && (pauses || fillers),
         ) { onRun(pauses, fillers) }
         VcHint("Клипы с кривой скорости или ключами движения не режутся — их время поехало бы.")
-        result?.let { Text(it, color = VC.Lime, fontSize = 13.sp, lineHeight = 18.sp) }
+        result?.let { Text(it, color = VC.LimeFg, fontSize = 13.sp, lineHeight = 18.sp) }
         if (canRevert) VcButton("Вернуть как было", Modifier.fillMaxWidth(), primary = false, onClick = onRevert)
     }
 }

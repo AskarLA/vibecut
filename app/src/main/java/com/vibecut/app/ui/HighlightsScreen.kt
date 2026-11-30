@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -213,7 +212,7 @@ fun HighlightsScreen(
                 LinearProgressIndicator(
                     progress = { progress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                    color = VC.Lime, trackColor = VC.Line,
+                    color = VC.LimeFg, trackColor = VC.Line,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text("${(progress * 100).toInt()}%", color = VC.Mute, fontSize = 14.sp)
@@ -287,7 +286,7 @@ private fun HlSetup(
                     .border(if (on) 2.dp else 1.dp, if (on) VC.Lime else VC.Line, RoundedCornerShape(16.dp))
                     .clickable { onMode(m) }.padding(16.dp),
             ) {
-                Text(m.title, color = if (on) VC.Lime else VC.Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(m.title, color = if (on) VC.LimeFg else VC.Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (m == HighlightMode.PODCAST) "Ищу яркие фразы, вопросы и эмоции, вырезаю паузы, наезжаю на акценты, добавляю субтитры по словам"
@@ -361,7 +360,7 @@ private fun HlSmart(
         when {
             progress != null -> {
                 Text("Скачиваю нейросеть… ${(progress * 100).toInt()}%", color = VC.Fg, fontSize = 13.sp)
-                androidx.compose.material3.LinearProgressIndicator(progress = { progress }, color = VC.Lime, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
+                androidx.compose.material3.LinearProgressIndicator(progress = { progress }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
                 HlButton("Остановить", primary = false, onClick = onCancel)
             }
             !ready -> HlButton("Скачать нейросеть · ${com.vibecut.app.ai.LocalLlm.DOWNLOAD_MB} МБ, один раз", primary = false, onClick = onDownload)
@@ -425,7 +424,7 @@ private fun HlMomentCard(h: Highlight, uri: Uri?, checked: Boolean, onToggle: ()
                         Box(Modifier.fillMaxHeight().fillMaxWidth(h.score.coerceIn(0f, 1f)).background(VC.Lime))
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text("${(h.score * 100).toInt()}", color = VC.Lime, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${(h.score * 100).toInt()}", color = VC.LimeFg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Checkbox(

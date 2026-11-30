@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,34 +23,56 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
+/**
+ * Цвета интерфейса. Тема выбирается в профиле (I18n.init ставит dark до первого кадра);
+ * при смене темы экран пересоздаётся, поэтому здесь простые геттеры без отслеживания.
+ */
 object VC {
-    val Bg = Color(0xFF0E0F0C)
-    val Panel = Color(0xFF17181A)
-    val Card = Color(0xFF1F2123)
-    val Line = Color(0xFF2A2C2F)
-    val Fg = Color(0xFFF4F5F0)
-    val Mute = Color(0xFF8B8F86)
+    @Volatile var dark = true
+
+    val Bg get() = if (dark) Color(0xFF0E0F0C) else Color(0xFFF3F4EF)
+    val Panel get() = if (dark) Color(0xFF17181A) else Color(0xFFFFFFFF)
+    val Card get() = if (dark) Color(0xFF1F2123) else Color(0xFFE9EBE5)
+    val Line get() = if (dark) Color(0xFF2A2C2F) else Color(0xFFD5D8D0)
+    val Fg get() = if (dark) Color(0xFFF4F5F0) else Color(0xFF15170F)
+    val Mute get() = if (dark) Color(0xFF8B8F86) else Color(0xFF686D63)
+    /** Лайм для заливок (на нём текст цвета Ink). */
     val Lime = Color(0xFFB6FF3C)
+    /** Лайм для текста и значков: на светлом фоне яркий лайм не читается — берём тёмно-зелёный. */
+    val LimeFg get() = if (dark) Color(0xFFB6FF3C) else Color(0xFF4A8A00)
     val Ink = Color(0xFF0B0C08)
-    val Aud = Color(0xFF7C5CFF)
-    val Text = Color(0xFF22C7C7)
-    val Fx = Color(0xFFFF5C8A)
-    val Sticker = Color(0xFFFFB020)
+    /** Текст и значки поверх видео и тёмных подложек — светлые в любой теме. */
+    val OnDark = Color(0xFFF4F5F0)
+    val Aud get() = if (dark) Color(0xFF7C5CFF) else Color(0xFF6546F0)
+    val Text get() = if (dark) Color(0xFF22C7C7) else Color(0xFF0E9E9E)
+    val Fx get() = if (dark) Color(0xFFFF5C8A) else Color(0xFFE5386B)
+    val Sticker get() = if (dark) Color(0xFFFFB020) else Color(0xFFE09200)
 }
 
 @Composable
 fun VibeCutTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = if (VC.dark) darkColorScheme(
             primary = VC.Lime,
             onPrimary = VC.Ink,
             background = VC.Bg,
             onBackground = VC.Fg,
             surface = VC.Panel,
             onSurface = VC.Fg,
+        ) else lightColorScheme(
+            primary = VC.LimeFg,
+            onPrimary = Color.White,
+            background = VC.Bg,
+            onBackground = VC.Fg,
+            surface = VC.Panel,
+            onSurface = VC.Fg,
+            surfaceVariant = VC.Card,
+            onSurfaceVariant = VC.Mute,
+            outline = VC.Line,
         ),
         content = content,
     )
@@ -81,7 +102,7 @@ fun VcPanelHeader(title: String, onDone: (() -> Unit)? = null, modifier: Modifie
                 Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(50)).clickable(onClickLabel = "Готово") { onDone() }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
-            ) { Text("Готово", color = VC.Lime, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+            ) { Text("Готово", color = VC.LimeFg, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
         }
     }
 }

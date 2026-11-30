@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -300,7 +299,7 @@ fun KeyframeGraph(
         } else {
             val y = size.height / 2
             drawLine(VC.Line, Offset(padL, y), Offset(padL + w, y), 2.dp.toPx())
-            drawText(measurer, "все", Offset(4.dp.toPx(), y - 7.dp.toPx()), label)
+            drawText(measurer, tr("все"), Offset(4.dp.toPx(), y - 7.dp.toPx()), label)
             val phX = px(playheadMs.coerceIn(0L, len))
             drawLine(VC.Fg, Offset(phX, padV / 2), Offset(phX, size.height - padV / 2), 1.dp.toPx())
             keys.forEach { k ->
