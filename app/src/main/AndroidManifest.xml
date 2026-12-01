@@ -3,6 +3,11 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Фоновые задачи (скачивание нейросети, экспорт, поиск моментов) продолжаются в свёрнутом приложении. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Android 11+: без этого приложение не видит системный синтезатор речи (озвучка текста). -->
     <queries>
@@ -27,6 +32,10 @@
             android:name="com.google.android.gms.ads.MobileAdsInitProvider"
             android:authorities="${applicationId}.mobileadsinitprovider"
             tools:node="remove" />
+        <service
+            android:name=".util.BgWorkService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

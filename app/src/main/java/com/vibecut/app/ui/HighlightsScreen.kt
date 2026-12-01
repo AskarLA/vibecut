@@ -57,6 +57,9 @@ import com.vibecut.app.ai.HighlightMode
 import com.vibecut.app.ai.Highlights
 import com.vibecut.app.model.Project
 import com.vibecut.app.model.ProjectStore
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import com.vibecut.app.util.BgWork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,9 +91,12 @@ fun HighlightsScreen(
     // «Умный выбор»: нейросеть на телефоне. Скачивается один раз.
     var llmReady by remember { mutableStateOf(com.vibecut.app.ai.LocalLlm.isReady(context)) }
     var smart by remember { mutableStateOf(true) }
-    var llmProgress by remember { mutableStateOf<Float?>(null) }
-    var llmJob by remember { mutableStateOf<Job?>(null) }
-    var llmError by remember { mutableStateOf<String?>(null) }
+    // Скачивание идёт в фоне (BgWork) и не обрывается, если уйти с экрана: экран только показывает прогресс.
+    val dl by com.vibecut.app.ai.LlmDownload.state.collectAsState()
+    LaunchedEffect(dl.progress) { if (dl.progress == null) llmReady = com.vibecut.app.ai.LocalLlm.isReady(context) }
+    val askNotif = rememberAskNotifications()
+    // «Остановить?» вместо мгновенной отмены: случайное касание не должно обрывать долгую работу.
+    var confirmStop by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var label by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -102,8 +108,14 @@ fun HighlightsScreen(
         when (stage) {
             HlStage.SETUP -> onBack()
             HlStage.RESULTS -> stage = HlStage.SETUP
-            else -> { job?.cancel(); stage = if (found.isEmpty()) HlStage.SETUP else HlStage.RESULTS }
+            else -> confirmStop = true
         }
+    }
+
+    fun stopWork() {
+        confirmStop = false
+        job?.cancel()
+        stage = if (stage == HlStage.CREATING && found.isNotEmpty()) HlStage.RESULTS else HlStage.SETUP
     }
 
     fun find() {
@@ -112,11 +124,17 @@ fun HighlightsScreen(
         progress = 0f
         label = "Слушаю звук…"
         stage = HlStage.ANALYZING
+        askNotif()
+        // Служба переднего плана: свёрнутое приложение Android не выгрузит посреди анализа.
+        BgWork.begin(context, "highlights", "Ищу лучшие моменты", BgWork.Kind.RENDER)
         job = scope.launch {
+            var done: String? = null
             try {
                 val res = Highlights.analyze(context, uri, mode, lengthSec * 1000L, count, query, lang, smart = smart && llmReady) { p, text ->
                     progress = p; label = text
+                    BgWork.progress("highlights", p)
                 }
+                if (res.isNotEmpty()) done = "Моменты найдены — откройте VibeCut"
                 found = res
                 selected.clear()
                 res.forEach { selected.add(true) }
@@ -127,6 +145,8 @@ fun HighlightsScreen(
             } catch (e: Exception) {
                 error = e.message ?: "Не удалось проанализировать видео"
                 stage = HlStage.SETUP
+            } finally {
+                BgWork.end(context, "highlights", done)
             }
         }
     }
@@ -138,32 +158,43 @@ fun HighlightsScreen(
         error = null
         progress = 0f
         stage = HlStage.CREATING
+        BgWork.begin(context, "highlights", "Создаю ролики", BgWork.Kind.RENDER)
         job = scope.launch {
+            var done: String? = null
             try {
                 var first: Project? = null
                 picks.forEachIndexed { i, h ->
                     label = "Создаю ролик ${i + 1} из ${picks.size}…"
                     progress = i.toFloat() / picks.size
+                    BgWork.progress("highlights", progress)
                     val p = Highlights.buildProject(context, uri, h, mode, store)
                     if (first == null) first = p
                 }
                 progress = 1f
+                done = "Ролики готовы — они в «Моих проектах»"
                 first?.let(onCreated)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 error = e.message ?: "Не удалось создать ролик"
                 stage = HlStage.RESULTS
+            } finally {
+                BgWork.end(context, "highlights", done)
             }
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(VC.Bg).statusBarsPadding()) {
         // Шапка
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable {
-                    if (stage == HlStage.SETUP) onBack() else { job?.cancel(); stage = if (found.isEmpty() || stage == HlStage.RESULTS) HlStage.SETUP else HlStage.RESULTS }
+                    when (stage) {
+                        HlStage.SETUP -> onBack()
+                        HlStage.RESULTS -> stage = HlStage.SETUP
+                        else -> confirmStop = true
+                    }
                 },
                 contentAlignment = Alignment.Center,
             ) { Text("←", color = VC.Fg, fontSize = 22.sp) }
@@ -179,25 +210,10 @@ fun HighlightsScreen(
                 query = query, onQuery = { query = it }, lang = lang, onLang = { lang = it },
                 llm = {
                     HlSmart(
-                        ready = llmReady, on = smart, progress = llmProgress, error = llmError,
+                        ready = llmReady, on = smart, progress = dl.progress, error = dl.error,
                         onToggle = { smart = it },
-                        onDownload = {
-                            llmError = null
-                            llmProgress = 0f
-                            llmJob = scope.launch {
-                                try {
-                                    com.vibecut.app.ai.LocalLlm.download(context) { p -> scope.launch { llmProgress = p } }
-                                    llmReady = com.vibecut.app.ai.LocalLlm.isReady(context)
-                                } catch (e: CancellationException) {
-                                    llmError = "Скачивание остановлено — продолжится с того же места"
-                                } catch (e: Exception) {
-                                    llmError = "Не получилось скачать: ${e.message}. Проверьте интернет — продолжится с того же места."
-                                } finally {
-                                    llmProgress = null
-                                }
-                            }
-                        },
-                        onCancel = { llmJob?.cancel() },
+                        onDownload = { askNotif(); com.vibecut.app.ai.LlmDownload.start(context) },
+                        onCancel = { com.vibecut.app.ai.LlmDownload.cancel() },
                         onDelete = { com.vibecut.app.ai.LocalLlm.delete(context); llmReady = false },
                     )
                 },
@@ -217,10 +233,9 @@ fun HighlightsScreen(
                 Spacer(Modifier.height(8.dp))
                 Text("${(progress * 100).toInt()}%", color = VC.Mute, fontSize = 14.sp)
                 Spacer(Modifier.height(24.dp))
-                HlButton("Отмена", primary = false) {
-                    job?.cancel()
-                    stage = if (stage == HlStage.CREATING) HlStage.RESULTS else HlStage.SETUP
-                }
+                Text("Можно свернуть приложение — работа продолжится", color = VC.Mute, fontSize = 13.sp)
+                Spacer(Modifier.height(16.dp))
+                HlButton("Отмена", primary = false) { confirmStop = true }
             }
             HlStage.RESULTS -> Column(Modifier.fillMaxSize()) {
                 error?.let { Text(it, color = VC.Fx, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
@@ -242,6 +257,16 @@ fun HighlightsScreen(
                 }
             }
         }
+    }
+    if (confirmStop && (stage == HlStage.ANALYZING || stage == HlStage.CREATING)) {
+        StopConfirm(
+            title = if (stage == HlStage.CREATING) "Остановить создание роликов?" else "Остановить поиск моментов?",
+            text = if (stage == HlStage.CREATING) "Готовые ролики останутся в «Моих проектах»."
+            else "Поиск придётся начать заново. Чтобы заняться другим, просто сверните приложение — поиск продолжится.",
+            onKeep = { confirmStop = false },
+            onStop = ::stopWork,
+        )
+    }
     }
 }
 
@@ -361,6 +386,7 @@ private fun HlSmart(
             progress != null -> {
                 Text("Скачиваю нейросеть… ${(progress * 100).toInt()}%", color = VC.Fg, fontSize = 13.sp)
                 androidx.compose.material3.LinearProgressIndicator(progress = { progress }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.fillMaxWidth())
+                Text("Можно уйти с экрана или свернуть приложение — скачивание продолжится", color = VC.Mute, fontSize = 12.sp)
                 HlButton("Остановить", primary = false, onClick = onCancel)
             }
             !ready -> HlButton("Скачать нейросеть · ${com.vibecut.app.ai.LocalLlm.DOWNLOAD_MB} МБ, один раз", primary = false, onClick = onDownload)

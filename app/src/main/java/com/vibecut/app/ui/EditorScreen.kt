@@ -66,6 +66,7 @@ import androidx.media3.common.PlaybackException
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Close
 import androidx.activity.compose.BackHandler
+import com.vibecut.app.util.BgWork
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxScope
@@ -322,6 +323,10 @@ fun EditorScreen(
     // Положение ползунка, пока его тянут пальцем (null — ползунок показывает позицию плеера).
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var exportState by remember { mutableStateOf<Exporter.State?>(null) }
+    // «Остановить?» перед отменой экспорта и анализа нейросетью: одно случайное касание их больше не обрывает.
+    var confirmStopExport by remember { mutableStateOf(false) }
+    var confirmStopAi by remember { mutableStateOf(false) }
+    val askNotif = rememberAskNotifications()
     var analyzing by remember { mutableStateOf<Float?>(null) }
     var askWatermark by remember { mutableStateOf(false) }
     var exportWatermark by remember { mutableStateOf(true) }
@@ -413,6 +418,7 @@ fun EditorScreen(
     DisposableEffect(Unit) {
         onDispose {
             exporter.cancel()
+            BgWork.end(context, "export")
             player.release()
             musicPlayer.release()
             voicePlayer.release()
@@ -682,6 +688,11 @@ fun EditorScreen(
                 if (FxKind.FACE in kinds && !com.vibecut.app.ai.Tracking.isReady(context, c)) c to FxKind.FACE else null,
             )
         }
+        // Пока нейросеть считает, свёрнутое приложение не выгрузится.
+        // Свой ключ на каждый запуск: старый, отменённый запуск не должен снять уведомление нового.
+        val aiKey = "editor-ai-" + System.nanoTime()
+        if (need.isNotEmpty()) BgWork.begin(context, aiKey, "Нейросеть готовит эффект", BgWork.Kind.RENDER)
+        try {
         for ((c, kind) in need) {
             val what = when (kind) {
                 FxKind.PERSON -> "Нейросеть ищет человека"
@@ -691,7 +702,7 @@ fun EditorScreen(
             try {
                 aiProgress = what to 0f
                 withContext(Dispatchers.Default) {
-                    val cb: (Float) -> Unit = { p -> scope.launch(Dispatchers.Main) { aiProgress = what to p } }
+                    val cb: (Float) -> Unit = { p -> BgWork.progress(aiKey, p); scope.launch(Dispatchers.Main) { aiProgress = what to p } }
                     when (kind) {
                         FxKind.PERSON -> PersonMasks.analyze(context, c, cb)
                         FxKind.FACE -> com.vibecut.app.ai.Tracking.analyze(context, c, cb)
@@ -704,6 +715,9 @@ fun EditorScreen(
                 Diagnostics.log("ИИ", "$what: ${e.message}", e)
                 toast = "$what — не получилось: ${e.message}"
             }
+        }
+        } finally {
+            BgWork.end(context, aiKey)
         }
         aiProgress = null
         redrawPaused()
@@ -1064,12 +1078,22 @@ fun EditorScreen(
 
     fun runExport(watermark: Boolean) {
         exportWatermark = watermark
+        askNotif()
+        // Служба переднего плана: экспорт продолжается в свёрнутом приложении, прогресс — в уведомлении.
+        BgWork.begin(context, "export", "Экспорт видео", BgWork.Kind.RENDER)
         // Шрифты текста — заранее: экспорт рисует текст на GL-потоке и ждать скачивания там не может.
         scope.launch {
             // Анализ нейросетью ещё идёт — экспорт подождёт его (иначе эффект не применится).
             while (aiProgress != null) delay(200)
             Fonts.preload(context, texts.map { it.fontId })
-            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance, motion = motion) { exportState = it }
+            exporter.start(list, music, clipVolume, watermark = watermark, texts = texts, beatsMs = beats, grade = grade, layers = overlays, voiceovers = voiceovers, settings = exportSettings, format = format, look = look, adjustLayers = adjustLayers, enhance = enhance, motion = motion) {
+                exportState = it
+                when (it) {
+                    is Exporter.State.Running -> BgWork.progress("export", it.percent / 100f)
+                    is Exporter.State.Done -> BgWork.end(context, "export", "Видео сохранено в галерею")
+                    is Exporter.State.Failed -> BgWork.end(context, "export", "Экспорт не получился — откройте VibeCut")
+                }
+            }
         }
     }
 
@@ -1994,7 +2018,7 @@ fun EditorScreen(
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(progress = { p }, color = VC.LimeFg, trackColor = VC.Line, modifier = Modifier.width(220.dp))
                     Spacer(Modifier.height(6.dp))
-                    Text("Отмена", color = VC.Mute, fontSize = 13.sp, modifier = Modifier.clickable { aiJob?.cancel(); aiProgress = null; toast = "Остановлено" }.padding(vertical = 6.dp))
+                    Text("Отмена", color = VC.Mute, fontSize = 13.sp, modifier = Modifier.clickable { confirmStopAi = true }.padding(vertical = 6.dp))
                 }
             }
         }
@@ -2058,8 +2082,34 @@ fun EditorScreen(
                 hasMusic = music != null,
                 hasWatermark = exportWatermark,
                 summary = exportSettings.summary,
-                onCancel = { exporter.cancel(); exportState = null },
+                onCancel = { confirmStopExport = true },
                 onClose = { exportState = null }
+            )
+            // Жест «назад» во время экспорта раньше закрывал редактор вместе с рендером — теперь спрашиваем.
+            BackHandler(enabled = st is Exporter.State.Running) { confirmStopExport = true }
+        }
+        if (confirmStopExport && exportState is Exporter.State.Running) {
+            StopConfirm(
+                title = "Остановить экспорт?",
+                text = "Видео не сохранится, экспорт придётся начать заново. Чтобы заняться другим, просто сверните приложение — экспорт продолжится.",
+                onKeep = { confirmStopExport = false },
+                onStop = {
+                    confirmStopExport = false
+                    exporter.cancel()
+                    exportState = null
+                    BgWork.end(context, "export")
+                },
+            )
+        }
+        if (confirmStopAi && aiProgress != null) {
+            StopConfirm(
+                title = "Остановить нейросеть?",
+                text = "Эффект по человеку или глубине не заработает, пока нейросеть не досчитает до конца.",
+                onKeep = { confirmStopAi = false },
+                onStop = {
+                    confirmStopAi = false
+                    aiJob?.cancel(); aiProgress = null; toast = "Остановлено"
+                },
             )
         }
         }
