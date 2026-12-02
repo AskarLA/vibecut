@@ -534,10 +534,12 @@ object Highlights {
 
     /**
      * Шорт из момента: куски keepRanges подряд, кадрирование 9:16 (по говорящему через Tracking, иначе по центру),
-     * наезды на акцентах, для PODCAST — субтитры по словам; для FILM — переходы на сменах кадра.
+     * для PODCAST — субтитры по словам; для FILM — переходы на сменах кадра.
+     * [zoom] — наезды на акцентах и (для PODCAST) скачки общий ↔ крупный план. По умолчанию выключены:
+     * спокойная камера «как оператор» нравится больше, но динамичным эдитам наезды нужны.
      */
     suspend fun buildProject(
-        context: Context, uri: Uri, h: Highlight, mode: HighlightMode, store: ProjectStore,
+        context: Context, uri: Uri, h: Highlight, mode: HighlightMode, store: ProjectStore, zoom: Boolean = false,
     ): Project = withContext(Dispatchers.IO) {
         val src = Clip.load(context, uri) ?: error("Не удалось открыть видео")
         val aspect = videoAspect(context, uri)
@@ -576,16 +578,31 @@ object Highlights {
             Tracking.analyze(context, trackClip) { _ -> }
         } catch (e: CancellationException) { throw e } catch (e: Throwable) { emptyList() }
 
-        // Транскрипт (PODCAST). Акценты и скачки плана больше не считаем — зумов в шортсах нет.
+        // Транскрипт (PODCAST).
         val lines: List<SubLine> = if (mode == HighlightMode.PODCAST) loadLines(context, uri, src, h) else emptyList()
-        // Ключи на каждом куске: кадрирование по лицу, масштаб постоянный.
+
+        // Наезды (по желанию): акценты — сильные слова и пики громкости; скачки плана — на новой мысли (PODCAST).
+        fun toProject(t: Long): Long? {
+            val k = keeps.indexOfFirst { t >= it.first && t <= it.last }
+            return if (k < 0) null else pre[k] + (t - keeps[k].first)
+        }
+        val accentsProject = if (zoom) accentTimes(context, uri, h, lines).mapNotNull { toProject(it) } else emptyList()
+        val jumps = if (zoom && mode == HighlightMode.PODCAST) jumpTimes(lines, pre.dropLast(1), ::toProject) else emptyList()
+
+        // Ключи на каждом куске: кадрирование по лицу (масштаб постоянный) + наезды, если включены.
         val starts = Track.starts(clips)
         clips = clips.mapIndexed { i, c ->
             val base = try {
                 if (track.isEmpty()) emptyList() else Tracking.autoReframe(c, track, aspect)
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { emptyList() }
-            // Без зумов: ни наездов на акцентах, ни скачков на крупный план — только камера за лицом.
-            c.copy(keyframes = base.ifEmpty { listOf(Keyframe(0, Transform(0f, 0f, fill, 0f), Easing.LINEAR)) })
+            if (!zoom) {
+                c.copy(keyframes = base.ifEmpty { listOf(Keyframe(0, Transform(0f, 0f, fill, 0f), Easing.LINEAR)) })
+            } else {
+                val local = accentsProject.map { it - starts[i] }.filter { it in 0 until c.lengthMs }
+                val withAcc = withAccents(base, fill, c.lengthMs, local)
+                val startLevel = jumps.count { it <= starts[i] } % 2
+                c.copy(keyframes = withJumps(withAcc, c.lengthMs, jumps.map { it - starts[i] }, startLevel))
+            }
         }
 
         // Переходы на сменах кадра (FILM): между кусками одного куска keepRanges.
@@ -643,6 +660,27 @@ object Highlights {
         val res = ArrayList<Long>()
         for (t in times.sorted()) if (res.isEmpty() || t - res.last() >= 1500) res.add(t)
         return res
+    }
+
+    /**
+     * Наезды для клипа в редакторе: пики громкости его собственного звука (не чаще раза в 1,5 с)
+     * поверх текущих ключей клипа. Время пиков переводится из времени исходника во время клипа — с учётом кривой скорости.
+     * Пустой список акцентов — null (наезжать не на что).
+     */
+    suspend fun clipAccentKeys(context: Context, clip: Clip): List<Keyframe>? {
+        val env = decodeEnvelope(context, clip.uri, clip.startMs, clip.endMs) {} ?: return null
+        if (env.rms.size <= 10) return null
+        val thr = percentile(env.rms, 0.9f)
+        val peaks = ArrayList<Long>()
+        for (i in 1 until env.rms.size - 1) {
+            val v = env.rms[i]
+            if (v > thr && v >= env.rms[i - 1] && v > env.rms[i + 1]) {
+                val t = clip.outOffsetAt(i * env.stepMs)
+                if (t in 0 until clip.lengthMs && (peaks.isEmpty() || t - peaks.last() >= 1500)) peaks.add(t)
+            }
+        }
+        if (peaks.isEmpty()) return null
+        return withAccents(clip.keyframes, 1f, clip.lengthMs, peaks)
     }
 
     /**

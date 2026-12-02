@@ -91,6 +91,8 @@ fun HighlightsScreen(
     // «Умный выбор»: нейросеть на телефоне. Скачивается один раз.
     var llmReady by remember { mutableStateOf(com.vibecut.app.ai.LocalLlm.isReady(context)) }
     var smart by remember { mutableStateOf(true) }
+    // Наезды на акцентах: выключены по умолчанию — камера просто держит лицо.
+    var zoom by remember { mutableStateOf(false) }
     // Скачивание идёт в фоне (BgWork) и не обрывается, если уйти с экрана: экран только показывает прогресс.
     val dl by com.vibecut.app.ai.LlmDownload.state.collectAsState()
     LaunchedEffect(dl.progress) { if (dl.progress == null) llmReady = com.vibecut.app.ai.LocalLlm.isReady(context) }
@@ -167,7 +169,7 @@ fun HighlightsScreen(
                     label = "Создаю ролик ${i + 1} из ${picks.size}…"
                     progress = i.toFloat() / picks.size
                     BgWork.progress("highlights", progress)
-                    val p = Highlights.buildProject(context, uri, h, mode, store)
+                    val p = Highlights.buildProject(context, uri, h, mode, store, zoom = zoom)
                     if (first == null) first = p
                 }
                 progress = 1f
@@ -216,6 +218,7 @@ fun HighlightsScreen(
                         onCancel = { com.vibecut.app.ai.LlmDownload.cancel() },
                         onDelete = { com.vibecut.app.ai.LocalLlm.delete(context); llmReady = false },
                     )
+                    HlZoom(on = zoom, podcast = mode == HighlightMode.PODCAST, onToggle = { zoom = it })
                 },
             )
             HlStage.ANALYZING, HlStage.CREATING -> Column(
@@ -396,6 +399,29 @@ private fun HlSmart(
             )
         }
         error?.let { Text(it, color = VC.Fx, fontSize = 12.sp) }
+    }
+}
+
+/** Наезды: камера за лицом плюс приближение на сильных словах и громких местах. */
+@Composable
+private fun HlZoom(on: Boolean, podcast: Boolean, onToggle: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(VC.Card)
+            .clickable { onToggle(!on) }.padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Наезды на акцентах", color = VC.Fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (podcast) "Камера держит лицо и приближается на сильных словах; на новой мысли — смена плана общий ↔ крупный"
+                else "Камера держит лицо и приближается на громких моментах",
+                color = VC.Mute, fontSize = 12.sp, lineHeight = 15.sp,
+            )
+        }
+        androidx.compose.material3.Switch(
+            checked = on, onCheckedChange = onToggle,
+            colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = VC.Ink, checkedTrackColor = VC.Lime),
+        )
     }
 }
 

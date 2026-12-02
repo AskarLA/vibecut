@@ -1,5 +1,6 @@
 package com.vibecut.app.ui
 
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Animation
 import com.vibecut.app.export.LookEffect
@@ -944,6 +945,32 @@ fun EditorScreen(
         }
     }
 
+    /** Наезды на акцентах: камера чуть приближается на громких местах звука клипа, поверх его ключей (и автокадра). */
+    fun accentZoom(index: Int) {
+        val c = list.getOrNull(index) ?: return
+        if (aiProgress != null) { toast = "Подождите — нейросеть ещё работает"; return }
+        player.pause()
+        aiJob = scope.launch {
+            try {
+                aiProgress = "Слушаю звук клипа" to 0f
+                val keys = withContext(Dispatchers.Default) { com.vibecut.app.ai.Highlights.clipAccentKeys(context, c) }
+                if (keys == null) {
+                    toast = "Не нашёл громких мест — наезжать не на что"
+                } else {
+                    commit(list.toMutableList().also { it[index] = c.copy(keyframes = keys) })
+                    toast = "Наезды добавлены — убрать можно кнопкой «Отменить»"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diagnostics.log("ИИ", "Наезды: ${e.message}", e)
+                toast = "Наезды не получились: ${e.message}"
+            } finally {
+                aiProgress = null
+            }
+        }
+    }
+
     /** Текст следует за лицом: ключи слоя по треку человека в клипе под текстом. */
     fun textFollowFace(layer: TextLayer) {
         if (list.isEmpty()) return
@@ -1596,6 +1623,7 @@ fun EditorScreen(
                             Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
                             Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
                             Tool(Icons.Rounded.CenterFocusStrong, "Автокадр") { autoReframe(selected) }
+                            Tool(Icons.Rounded.ZoomIn, "Наезды") { accentZoom(selected) }
                             Tool(Icons.Rounded.GraphicEq, if (sel.denoise) "Шум: убран" else "Шумоподавление", tint = if (sel.denoise) VC.LimeFg else VC.Fg) {
                                 commit(list.toMutableList().also { it[selected] = sel.copy(denoise = !sel.denoise) })
                                 toast = if (!sel.denoise) "Шумоподавление голоса включено (в экспорте)" else "Шумоподавление выключено"
