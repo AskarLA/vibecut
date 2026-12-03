@@ -322,6 +322,9 @@ object Tracking {
         return (t.x + rx / 9f) to (t.y + ry / 16f)
     }
 
+    /** Лицо в момент [srcMs] — для рамки трекера в превью. */
+    fun faceAt(track: List<TrackPoint>, srcMs: Long): TrackPoint = sampleAt(track, srcMs)
+
     /** Точка трека в момент [srcMs] (абсолютное время файла): линейная интерполяция, за краями — крайние значения. */
     private fun sampleAt(track: List<TrackPoint>, srcMs: Long): TrackPoint {
         if (track.size == 1 || srcMs <= track.first().srcMs) return track.first()
@@ -347,13 +350,17 @@ object Tracking {
      * Чтобы человек был в центре (X = 0): x = −scale·(u − 0.5)·wF, y аналогично.
      * Чтобы не было чёрных краёв: |x| ≤ (scale·wF − 1)/2, |y| ≤ (scale·hF − 1)/2.
      * Положение — среднее по окну трека ±250 мс: камера движется спокойнее, чем сам человек.
+     * [zoom] > 1 — приближение к человеку: так камере есть куда ехать и в вертикальном видео,
+     * которое уже совпадает с кадром (без приближения там двигать нечего).
      */
-    fun autoReframe(clip: Clip, track: List<TrackPoint>, videoAspect: Float, frameAspect: Float = FRAME_ASPECT): List<Keyframe> {
+    fun autoReframe(
+        clip: Clip, track: List<TrackPoint>, videoAspect: Float, frameAspect: Float = FRAME_ASPECT, zoom: Float = 1f,
+    ): List<Keyframe> {
         if (track.isEmpty() || videoAspect <= 0f) return emptyList()
         // Вписывание видео в кадр проекта (а не только в 9:16). Масштаб постоянный — без зумов.
         val wF = if (videoAspect >= frameAspect) 1f else videoAspect / frameAspect
         val hF = if (videoAspect >= frameAspect) frameAspect / videoAspect else 1f
-        val scale = 1f / min(wF, hF)
+        val scale = zoom.coerceAtLeast(1f) / min(wF, hF)
         val maxX = ((scale * wF - 1f) / 2f).coerceAtLeast(0f)
         val maxY = ((scale * hF - 1f) / 2f).coerceAtLeast(0f)
         val len = clip.lengthMs
@@ -431,7 +438,9 @@ object Tracking {
      */
     fun followKeyframes(
         clip: Clip, clipStartProjectMs: Long, track: List<TrackPoint>, layerStartMs: Long, layerEndMs: Long,
-        offsetY: Float, videoAspect: Float, clipTransformAt: (Long) -> Transform,
+        offsetY: Float, videoAspect: Float,
+        anchorV: Float = -0.5f, base: Transform = Transform(scale = 1f),
+        clipTransformAt: (Long) -> Transform,
     ): List<Keyframe> {
         if (track.isEmpty() || videoAspect <= 0f || layerEndMs <= layerStartMs) return emptyList()
         val span = layerEndMs - layerStartMs
@@ -440,9 +449,9 @@ object Tracking {
         return times.map { rel ->
             val out = (layerStartMs + rel - clipStartProjectMs).coerceIn(0L, clip.lengthMs)
             val p = sampleAt(track, clip.startMs + clip.srcOffsetAt(out))
-            // Макушка — верх рамки лица.
-            val (fx, fy) = toFrame(p.cx, p.cy - p.size / 2f, videoAspect, clipTransformAt(out))
-            Keyframe(rel, Transform(fx, fy + offsetY, 1f, 0f), Easing.LINEAR)
+            // anchorV = −0.5 — макушка (верх рамки лица, для текста), 0 — центр лица (для слоёв-стикеров).
+            val (fx, fy) = toFrame(p.cx, p.cy + p.size * anchorV, videoAspect, clipTransformAt(out))
+            Keyframe(rel, base.copy(x = fx, y = fy + offsetY), Easing.LINEAR)
         }
     }
 }
