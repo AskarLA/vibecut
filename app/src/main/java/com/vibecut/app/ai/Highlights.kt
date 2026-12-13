@@ -107,6 +107,8 @@ object Highlights {
         lang: Subtitles.Lang = Subtitles.Lang.RU,
         /** «Умный выбор»: маленькая нейросеть на телефоне переоценивает кандидатов (если она скачана). */
         smart: Boolean = false,
+        /** Облачный ИИ (Gemini): оценивает кандидатов и даёт им названия. Не вышло — дальше нейросеть на телефоне или правила. */
+        cloud: Boolean = false,
         onProgress: (Float, String) -> Unit,
     ): List<Highlight> = withContext(Dispatchers.IO) {
         val clip = Clip.load(context, uri) ?: error("Не удалось открыть видео")
@@ -156,8 +158,29 @@ object Highlights {
             emptyList() // без модели — ранжируем по энергии и паузам
         }
         onProgress(0.92f, "Ищу лучшие куски…")
-        val useLlm = smart && lines.isNotEmpty() && LocalLlm.isReady(context)
-        val res = if (!useLlm) rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count, query)
+        val cloudRes = if (cloud && lines.isNotEmpty() && CloudAi.hasKey) {
+            val cands = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count * 3, query)
+            onProgress(0.93f, "Облачный ИИ читает расшифровку…")
+            try {
+                val texts = cands.map { h -> lines.filter { it.endMs > h.startMs && it.startMs < h.endMs }.joinToString(" ") { it.text } }
+                val english = com.vibecut.app.ui.I18n.lang == com.vibecut.app.ui.I18n.Lang.EN
+                val rates = CloudAi.rateMoments(texts, query, english)
+                // Название от облака заменяет первую фразу: оно и станет именем проекта.
+                val named = cands.mapIndexed { i, h -> rates[i]?.title?.takeIf { it.isNotBlank() }?.let { h.copy(title = it) } ?: h }
+                rerank(named, rates.map { it?.score }, count).map { h ->
+                    h.copy(reasons = h.reasons.map { r -> if (r.startsWith("Нейросеть: ")) "Облачный ИИ: " + r.removePrefix("Нейросеть: ") else r })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Нет сети или лимит — не обрываем поиск: дальше нейросеть на телефоне или правила.
+                com.vibecut.app.util.Diagnostics.log("ИИ-нарезка", "облачный ИИ: ${e.message}", e)
+                null
+            }
+        } else null
+        val useLlm = cloudRes == null && smart && lines.isNotEmpty() && LocalLlm.isReady(context)
+        val res = if (cloudRes != null) cloudRes
+        else if (!useLlm) rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count, query)
         else {
             // Кандидатов втрое больше; нейросеть оценивает каждого по его расшифровке.
             val cands = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count * 3, query)

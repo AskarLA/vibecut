@@ -73,6 +73,8 @@ android {
     defaultConfig {
         buildConfigField("String", "PEXELS_KEY", "\"${localProps.getProperty("PEXELS_KEY", "").trim()}\"")
         buildConfigField("String", "PIXABAY_KEY", "\"${localProps.getProperty("PIXABAY_KEY", "").trim()}\"")
+        // Облачные «Идеи для роликов» (Gemini): GEMINI_KEY=... в local.properties. Нет ключа — кнопка скрыта.
+        buildConfigField("String", "GEMINI_KEY", "\"${localProps.getProperty("GEMINI_KEY", "").trim()}\"")
         applicationId = "com.vibecut.app"
         minSdk = 26
         targetSdk = 36

@@ -1389,5 +1389,17 @@
 "✓ Вы подписаны": "✓ Subscribed",
 "＋ Импорт\n.cube": "＋ Import\n.cube",
 "＋ Сохранить": "＋ Save",
-"＋ Сохранить кривую": "＋ Save curve"
+"＋ Сохранить кривую": "＋ Save curve",
+"Облачный ИИ": "Cloud AI",
+"Облачный ИИ: {0} из 9": "Cloud AI: {0} of 9",
+"Облачный ИИ читает расшифровку…": "Cloud AI is reading the transcript…",
+"Читает расшифровку, выбирает самые сильные куски и придумывает названия. Нужен интернет; отправляется только текст речи, не видео.": "Reads the transcript, picks the strongest parts and names them. Needs internet; only the speech text is sent, not the video.",
+"Ключ облачного ИИ не подошёл": "Cloud AI key was rejected",
+"Лимит облачного ИИ исчерпан — попробуйте через минуту": "Cloud AI limit reached — try again in a minute",
+"Нет интернета для облачного ИИ": "No internet for cloud AI",
+"Нет ключа облачного ИИ": "No cloud AI key",
+"Облачный ИИ вернул пустой ответ": "Cloud AI returned an empty answer",
+"Облачный ИИ не ответил вовремя": "Cloud AI did not answer in time",
+"Облачный ИИ ответил кодом {0}": "Cloud AI answered with code {0}",
+"Облачный ИИ сейчас перегружен — попробуйте ещё раз": "Cloud AI is busy — try again"
 }
