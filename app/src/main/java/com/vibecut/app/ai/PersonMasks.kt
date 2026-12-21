@@ -109,20 +109,17 @@ object PersonMasks {
      * Маски возвращаются размером кадра, поэтому w*h совпадает с row.
      */
     private fun segmentInto(seg: ImageSegmenter, frame: Bitmap, w: Int, h: Int, row: ByteArray) {
+        // img.close() не вызываем: в MediaPipe он делает frame.recycle(), а кадр переиспользует VideoFrames.
         val img = BitmapImageBuilder(frame).build()
-        try {
-            val res = seg.segment(img)
-            val masks = res.confidenceMasks().orElse(null)
-            val bg = masks?.firstOrNull()
-            if (bg == null) { java.util.Arrays.fill(row, 0); return }
-            val fb = ByteBufferExtractor.extract(bg).asFloatBuffer()
-            val n = minOf(w * h, fb.remaining())
-            for (i in 0 until n) row[i] = ((1f - fb.get(i)).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
-            for (i in n until row.size) row[i] = 0
-            masks.forEach { it.close() }
-        } finally {
-            img.close()
-        }
+        val res = seg.segment(img)
+        val masks = res.confidenceMasks().orElse(null)
+        val bg = masks?.firstOrNull()
+        if (bg == null) { java.util.Arrays.fill(row, 0); return }
+        val fb = ByteBufferExtractor.extract(bg).asFloatBuffer()
+        val n = minOf(w * h, fb.remaining())
+        for (i in 0 until n) row[i] = ((1f - fb.get(i)).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+        for (i in n until row.size) row[i] = 0
+        masks.forEach { it.close() }
     }
 
     private fun entry(context: Context, clip: Clip): Entry? = synchronized(open) {

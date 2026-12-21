@@ -327,6 +327,8 @@ fun EditorScreen(
     // «Остановить?» перед отменой экспорта и анализа нейросетью: одно случайное касание их больше не обрывает.
     var confirmStopExport by remember { mutableStateOf(false) }
     var confirmStopAi by remember { mutableStateOf(false) }
+    // Выбор крупности для «Автокадра»: индекс клипа, для которого открыто окно (−1 — закрыто).
+    var reframeFor by remember { mutableStateOf(-1) }
     val askNotif = rememberAskNotifications()
     var analyzing by remember { mutableStateOf<Float?>(null) }
     var askWatermark by remember { mutableStateOf(false) }
@@ -920,7 +922,7 @@ fun EditorScreen(
     }
 
     /** Автокадрирование клипа в 9:16 по лицу/телу: нейросеть находит человека, ключи держат его в центре. */
-    fun autoReframe(index: Int) {
+    fun autoReframe(index: Int, zoom: Float = 1f) {
         val c = list.getOrNull(index) ?: return
         if (aiProgress != null) { toast = "Подождите — нейросеть ещё работает"; return }
         player.pause()
@@ -931,7 +933,7 @@ fun EditorScreen(
                     val t = Tracking.cached(context, c) ?: Tracking.analyze(context, c) { p -> scope.launch(Dispatchers.Main) { aiProgress = "Нейросеть ищет человека" to p } }
                     t to videoAspectOf(context, c.uri)
                 }
-                val keys = Tracking.autoReframe(c, track, aspect, format.aspect)
+                val keys = Tracking.autoReframe(c, track, aspect, format.aspect, zoom)
                 commit(list.toMutableList().also { it[index] = c.copy(keyframes = keys) })
                 toast = "Автокадр: человек в центре, ${keys.size} ключей — можно поправить в «Кадрах»"
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -965,6 +967,40 @@ fun EditorScreen(
             } catch (e: Throwable) {
                 Diagnostics.log("ИИ", "Наезды: ${e.message}", e)
                 toast = "Наезды не получились: ${e.message}"
+            } finally {
+                aiProgress = null
+            }
+        }
+    }
+
+    /** Видеослой (стикер, картинка) едет за лицом: центр слоя — на центре лица в клипе под слоем. */
+    fun layerFollowFace(layer: OverlayClip) {
+        if (list.isEmpty()) return
+        if (aiProgress != null) { toast = "Подождите — нейросеть ещё работает"; return }
+        val i = Track.indexAt(list, layer.atMs)
+        val c = list[i]
+        player.pause()
+        aiJob = scope.launch {
+            try {
+                aiProgress = "Нейросеть ищет лицо" to 0f
+                val (track, aspect) = withContext(Dispatchers.Default) {
+                    val t = Tracking.cached(context, c) ?: Tracking.analyze(context, c) { p -> scope.launch(Dispatchers.Main) { aiProgress = "Нейросеть ищет лицо" to p } }
+                    t to videoAspectOf(context, c.uri)
+                }
+                // Масштаб, поворот и прозрачность слоя сохраняем — меняется только место.
+                val base = layer.transformAt(0)
+                val keys = Tracking.followKeyframes(
+                    c, starts[i], track, layer.atMs, layer.endAtMs, 0f, aspect,
+                    clipTransformAt = { ms -> c.transformAt(ms, starts[i], beats) }, anchorV = 0f, base = base,
+                )
+                if (keys.isEmpty()) { toast = "Лицо не найдено"; return@launch }
+                overlays = overlays.map { if (it.id == layer.id) it.copy(keyframes = keys) else it }
+                toast = "Слой едет за лицом — поправить можно в «Кадрах»"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diagnostics.log("ИИ", "Слой за лицом: ${e.message}", e)
+                toast = "Не получилось: ${e.message}"
             } finally {
                 aiProgress = null
             }
@@ -1143,6 +1179,17 @@ fun EditorScreen(
     // Смещения считаются в момент жеста: чтение позиции здесь перерисовывало бы весь редактор 30 раз в секунду.
     fun kfOff(): Long = if (kfClip != null) (position - starts[selected]).coerceIn(0L, kfClip.lengthMs) else 0L
     // Выбранный слой тоже двигается пальцами: без ключей — меняется его положение, с ключами — ключ под плейхедом.
+    // Трекер лица выбранного клипа (если нейросеть его уже считала): рамка на лице в превью.
+    val faceClip = list.getOrNull(selected)
+    val faceTrack by produceState<List<com.vibecut.app.ai.TrackPoint>?>(null, faceClip?.id, faceClip?.startMs, faceClip?.endMs, aiProgress == null) {
+        value = faceClip?.let { c -> withContext(Dispatchers.IO) { Tracking.cached(context, c) } }
+    }
+    fun faceSrcMs(): Long? {
+        val c = faceClip ?: return null
+        val off = position - starts.getOrElse(selected) { return null }
+        if (off < 0 || off > c.lengthMs) return null
+        return c.startMs + c.srcOffsetAt(off)
+    }
     val layerSel = overlays.firstOrNull { it.id == selectedLayer }?.takeIf { animPanel == null || animPanel == "layerKeys" }
     fun layerMs(): Long = layerSel?.let { (position - it.atMs).coerceIn(0L, it.lengthMs) } ?: 0L
     val gestureCurrent by rememberUpdatedState {
@@ -1261,6 +1308,8 @@ fun EditorScreen(
                                 factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
                                 modifier = fit
                             )
+                            // Рамка трекера: внутри того же блока, что и кадр, — двигается и масштабируется вместе с ним.
+                            Part { FaceBox(faceClip, faceTrack, faceSrcMs(), fit) }
                             // Мгновенный цветокор поверх кадра плеера — только если кадр снят ровно здесь.
                             Part {
                                 if (gradeLive && gradeFrameAt == position) {
@@ -1622,7 +1671,7 @@ fun EditorScreen(
                             Tool(Icons.Rounded.AutoAwesome, "Эффекты") { player.pause(); trimming = false; animBefore = list; animPanel = "fx" }
                             Tool(Icons.Rounded.Palette, "Цветокор") { player.pause(); trimming = false; animPanel = "grade" }
                             Tool(Icons.Rounded.Crop, "Обрезать") { player.pause(); trimming = true }
-                            Tool(Icons.Rounded.CenterFocusStrong, "Автокадр") { autoReframe(selected) }
+                            Tool(Icons.Rounded.CenterFocusStrong, "Автокадр") { reframeFor = selected }
                             Tool(Icons.Rounded.ZoomIn, "Наезды") { accentZoom(selected) }
                             Tool(Icons.Rounded.GraphicEq, if (sel.denoise) "Шум: убран" else "Шумоподавление", tint = if (sel.denoise) VC.LimeFg else VC.Fg) {
                                 commit(list.toMutableList().also { it[selected] = sel.copy(denoise = !sel.denoise) })
@@ -1840,7 +1889,8 @@ fun EditorScreen(
                             onSplit = { Layers.split(overlays, l.id, position)?.let { overlays = it } ?: run { toast = "Поставьте плейхед внутрь слоя, не у края" } },
                             onDuplicate = { Layers.duplicate(overlays, l.id, totalRaw)?.let { overlays = it } ?: run { toast = "Нет места для копии" } },
                             onDelete = { overlays = Layers.delete(overlays, l.id); selectedLayer = null; toast = "Слой удалён" },
-                            onDone = { closePanel() }
+                            onDone = { closePanel() },
+                            onFollowFace = { layerFollowFace(l) },
                         )
                     }
                     animPanel == "tr" && trCut in 0 until list.lastIndex -> PanelHost(scroll = true, onClose = { closePanel() }) {
@@ -2127,6 +2177,12 @@ fun EditorScreen(
                     exportState = null
                     BgWork.end(context, "export")
                 },
+            )
+        }
+        if (reframeFor >= 0) {
+            ReframePick(
+                onPick = { z -> val i = reframeFor; reframeFor = -1; autoReframe(i, z) },
+                onDismiss = { reframeFor = -1 },
             )
         }
         if (confirmStopAi && aiProgress != null) {

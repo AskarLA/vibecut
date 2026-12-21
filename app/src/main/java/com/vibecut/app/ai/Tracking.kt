@@ -35,12 +35,19 @@ data class TrackPoint(
 object Tracking {
     private const val FACE_MODEL = "mediapipe/blaze_face_short_range.tflite"
     private const val POSE_MODEL = "mediapipe/pose_landmarker_lite.task"
-    private const val STEP_MS = 100L
+    /** Шаг трека — кадр 30 к/с: склейка исходника находится с точностью до кадра (при 100 мс камера
+     *  переключалась на 2–3 кадра позже и на долю секунды показывала пустое место — микрофон, стену). */
+    private const val STEP_MS = 33L
+    /** Нейросети лица и позы — на каждом 3-м кадре (~100 мс) и на каждой склейке; между ними — интерполяция. */
+    private const val DETECT_EVERY = 3
+    /** Склейка ставится на полкадра раньше времени запроса: кадр нового плана может прийти чуть раньше. */
+    private const val CUT_LEAD_MS = 16L
     private const val MAX_SIDE = 480
     private const val REFRAME_STEP_MS = 500L
     private const val FOLLOW_STEP_MS = 100L
     // 2: выбор «того же» лица, голова по позе вместо бёдер, склейки исходника.
-    private const val CACHE_VERSION = 2
+    // 3: шаг в кадр (склейки точно), мелкие лица на общих планах (поиск по частям кадра).
+    private const val CACHE_VERSION = 3
     /** Средняя разница миниатюр соседних кадров, выше которой считаем, что в исходнике склейка. */
     private const val CUT_DIFF = 0.16f
     /** Мёртвая зона камеры (доли ширины кадра): внутри неё лицо может двигаться, камера стоит. */
@@ -142,9 +149,11 @@ object Tracking {
                         cuts[i] = cut
                         val srcMs = clip.startMs + i * STEP_MS
                         // На новом плане «того же» человека нет — берём самое крупное лицо заново.
-                        val pick = chooseFace(faces(fd, frame, srcMs), if (cut) null else prev) ?: poseHead(pl, frame, srcMs)
-                        if (pick != null) { raw[i] = pick; prev = pick }
-                        if (cut && pick == null) prev = null
+                        if (cut || i % DETECT_EVERY == 0) {
+                            val pick = chooseFace(faces(fd, frame, srcMs), if (cut) null else prev) ?: poseHead(pl, frame, srcMs)
+                            if (pick != null) { raw[i] = pick; prev = pick }
+                            if (cut && pick == null) prev = null
+                        }
                     }
                     onProgress((i + 1f) / count * 0.95f)
                 }
@@ -166,20 +175,32 @@ object Tracking {
 
     /** Все лица кадра (центр, высота рамки, уверенность). */
     private fun faces(face: FaceDetector, frame: Bitmap, srcMs: Long): List<TrackPoint> {
-        val img = BitmapImageBuilder(frame).build()
-        try {
-            val fw = frame.width.toFloat()
-            val fh = frame.height.toFloat()
-            return face.detect(img).detections().map { d ->
-                val b = d.boundingBox()
-                TrackPoint(
-                    srcMs, (b.centerX() / fw).coerceIn(0f, 1f), (b.centerY() / fh).coerceIn(0f, 1f),
-                    (b.height() / fh).coerceIn(0.02f, 1f), d.categories().firstOrNull()?.score() ?: 0.5f,
-                )
-            }
-        } finally {
-            img.close()
+        // img.close() не вызываем: в MediaPipe он делает frame.recycle(), а кадр чужой (VideoFrames переиспользует его).
+        // Убитый кадр потом уходил в позу/следующий кадр — падение в нативном коде (SIGSEGV).
+        val fw = frame.width.toFloat()
+        val fh = frame.height.toFloat()
+        fun detectIn(bmp: Bitmap, ox: Int): List<TrackPoint> = face.detect(BitmapImageBuilder(bmp).build()).detections().map { d ->
+            val b = d.boundingBox()
+            TrackPoint(
+                srcMs, ((ox + b.centerX()) / fw).coerceIn(0f, 1f), (b.centerY() / fh).coerceIn(0f, 1f),
+                (b.height() / fh).coerceIn(0.02f, 1f), d.categories().firstOrNull()?.score() ?: 0.5f,
+            )
         }
+        val whole = detectIn(frame, 0)
+        if (whole.isNotEmpty() || frame.width < frame.height * 1.2f) return whole
+        // Общий план: нейросеть смотрит на кадр 128×128, и мелкое лицо в широком кадре ей не видно —
+        // камера вставала по центру, на микрофоны. Ищем ещё в трёх квадратах (слева, по центру, справа).
+        val side = frame.height
+        val found = ArrayList<TrackPoint>()
+        for (ox in intArrayOf(0, (frame.width - side) / 2, frame.width - side)) {
+            val tile = Bitmap.createBitmap(frame, ox, 0, side, side)
+            try {
+                for (p in detectIn(tile, ox)) if (found.none { abs(it.cx - p.cx) < 0.05f && abs(it.cy - p.cy) < 0.08f }) found.add(p)
+            } finally {
+                if (tile !== frame) tile.recycle()
+            }
+        }
+        return found
     }
 
     /**
@@ -200,19 +221,16 @@ object Tracking {
      * Раньше брался центр торса — и камера уезжала на бёдра и ноги.
      */
     private fun poseHead(pose: PoseLandmarker, frame: Bitmap, srcMs: Long): TrackPoint? {
+        // Без img.close(): он делает frame.recycle() (см. faces).
         val img = BitmapImageBuilder(frame).build()
-        try {
-            val lm = pose.detect(img).landmarks().firstOrNull() ?: return null
-            if (lm.size <= 12) return null
-            val head = intArrayOf(0, 2, 5, 7, 8).map { lm[it] }.filter { it.visibility().orElse(0f) > 0.5f }
-            if (head.isEmpty()) return null
-            val cx = head.map { it.x() }.average().toFloat()
-            val cy = head.map { it.y() }.average().toFloat()
-            val shoulders = abs(lm[11].x() - lm[12].x())
-            return TrackPoint(srcMs, cx.coerceIn(0f, 1f), cy.coerceIn(0f, 1f), (shoulders * 0.6f).coerceIn(0.02f, 1f), 0.5f)
-        } finally {
-            img.close()
-        }
+        val lm = pose.detect(img).landmarks().firstOrNull() ?: return null
+        if (lm.size <= 12) return null
+        val head = intArrayOf(0, 2, 5, 7, 8).map { lm[it] }.filter { it.visibility().orElse(0f) > 0.5f }
+        if (head.isEmpty()) return null
+        val cx = head.map { it.x() }.average().toFloat()
+        val cy = head.map { it.y() }.average().toFloat()
+        val shoulders = abs(lm[11].x() - lm[12].x())
+        return TrackPoint(srcMs, cx.coerceIn(0f, 1f), cy.coerceIn(0f, 1f), (shoulders * 0.6f).coerceIn(0.02f, 1f), 0.5f)
     }
 
     /** Яркость 24×24 — для поиска склеек в исходнике. */
@@ -242,10 +260,10 @@ object Tracking {
             if (i == raw.size || (i > shotStart && cuts[i])) {
                 val known = (shotStart until i).filter { raw[it] != null }
                 for (k in shotStart until i) {
-                    val t = startMs + k * STEP_MS
                     val cut = k == shotStart && cuts[k]
+                    val t = startMs + k * STEP_MS - (if (cut) CUT_LEAD_MS else 0L)
                     val r = raw[k]
-                    if (r != null) { out.add(r.copy(cut = cut)); continue }
+                    if (r != null) { out.add(r.copy(srcMs = t, cut = cut)); continue }
                     if (known.isEmpty()) { out.add(TrackPoint(t, 0.5f, 0.5f, 0.3f, 0f, cut)); continue }
                     val prev = known.lastOrNull { it < k }
                     val next = known.firstOrNull { it > k }
@@ -322,6 +340,9 @@ object Tracking {
         return (t.x + rx / 9f) to (t.y + ry / 16f)
     }
 
+    /** Лицо в момент [srcMs] — для рамки трекера в превью. */
+    fun faceAt(track: List<TrackPoint>, srcMs: Long): TrackPoint = sampleAt(track, srcMs)
+
     /** Точка трека в момент [srcMs] (абсолютное время файла): линейная интерполяция, за краями — крайние значения. */
     private fun sampleAt(track: List<TrackPoint>, srcMs: Long): TrackPoint {
         if (track.size == 1 || srcMs <= track.first().srcMs) return track.first()
@@ -347,13 +368,17 @@ object Tracking {
      * Чтобы человек был в центре (X = 0): x = −scale·(u − 0.5)·wF, y аналогично.
      * Чтобы не было чёрных краёв: |x| ≤ (scale·wF − 1)/2, |y| ≤ (scale·hF − 1)/2.
      * Положение — среднее по окну трека ±250 мс: камера движется спокойнее, чем сам человек.
+     * [zoom] > 1 — приближение к человеку: так камере есть куда ехать и в вертикальном видео,
+     * которое уже совпадает с кадром (без приближения там двигать нечего).
      */
-    fun autoReframe(clip: Clip, track: List<TrackPoint>, videoAspect: Float, frameAspect: Float = FRAME_ASPECT): List<Keyframe> {
+    fun autoReframe(
+        clip: Clip, track: List<TrackPoint>, videoAspect: Float, frameAspect: Float = FRAME_ASPECT, zoom: Float = 1f,
+    ): List<Keyframe> {
         if (track.isEmpty() || videoAspect <= 0f) return emptyList()
         // Вписывание видео в кадр проекта (а не только в 9:16). Масштаб постоянный — без зумов.
         val wF = if (videoAspect >= frameAspect) 1f else videoAspect / frameAspect
         val hF = if (videoAspect >= frameAspect) frameAspect / videoAspect else 1f
-        val scale = 1f / min(wF, hF)
+        val scale = zoom.coerceAtLeast(1f) / min(wF, hF)
         val maxX = ((scale * wF - 1f) / 2f).coerceAtLeast(0f)
         val maxY = ((scale * hF - 1f) / 2f).coerceAtLeast(0f)
         val len = clip.lengthMs
@@ -377,12 +402,18 @@ object Tracking {
         while (true) {
             val src = clip.startMs + clip.srcOffsetAt(t.coerceIn(0L, len))
             val (tx, ty) = target(src)
-            val cut = lastSrc != Long.MIN_VALUE && track.any { it.cut && it.srcMs > lastSrc && it.srcMs <= src }
-            if (keys.isEmpty() || cut) {
-                // Начало или склейка в исходнике: камера встаёт сразу (ступенька из двух ключей), без проплыва.
-                if (cut && t > 0) keys.add(Keyframe(t - 1, Transform(camX, camY, scale, 0f), Easing.LINEAR))
+            val cutPt = if (lastSrc == Long.MIN_VALUE) null else track.firstOrNull { it.cut && it.srcMs > lastSrc && it.srcMs <= src }
+            if (keys.isEmpty()) {
                 camX = tx; camY = ty
                 keys.add(Keyframe(t, Transform(camX, camY, scale, 0f), Easing.LINEAR))
+            } else if (cutPt != null) {
+                // Склейка в исходнике: камера встаёт на новый план ровно в кадр склейки (ступенька из двух ключей).
+                // Раньше переключались на шаге 100 мс — и до 3 кадров нового плана показывали старое место.
+                val co = clip.outOffsetAt(cutPt.srcMs - clip.startMs).coerceIn(1L, len)
+                if (co - 1 > keys.last().timeMs) keys.add(Keyframe(co - 1, Transform(camX, camY, scale, 0f), Easing.LINEAR))
+                val (nx, ny) = target(cutPt.srcMs)
+                camX = nx; camY = ny
+                if (co > keys.last().timeMs) keys.add(Keyframe(co, Transform(camX, camY, scale, 0f), Easing.LINEAR))
             } else {
                 // Мёртвая зона: пока лицо рядом с центром, камера стоит; вышло — плавно догоняет.
                 fun follow(cam: Float, target: Float): Float {
@@ -431,7 +462,9 @@ object Tracking {
      */
     fun followKeyframes(
         clip: Clip, clipStartProjectMs: Long, track: List<TrackPoint>, layerStartMs: Long, layerEndMs: Long,
-        offsetY: Float, videoAspect: Float, clipTransformAt: (Long) -> Transform,
+        offsetY: Float, videoAspect: Float,
+        anchorV: Float = -0.5f, base: Transform = Transform(scale = 1f),
+        clipTransformAt: (Long) -> Transform,
     ): List<Keyframe> {
         if (track.isEmpty() || videoAspect <= 0f || layerEndMs <= layerStartMs) return emptyList()
         val span = layerEndMs - layerStartMs
@@ -440,9 +473,9 @@ object Tracking {
         return times.map { rel ->
             val out = (layerStartMs + rel - clipStartProjectMs).coerceIn(0L, clip.lengthMs)
             val p = sampleAt(track, clip.startMs + clip.srcOffsetAt(out))
-            // Макушка — верх рамки лица.
-            val (fx, fy) = toFrame(p.cx, p.cy - p.size / 2f, videoAspect, clipTransformAt(out))
-            Keyframe(rel, Transform(fx, fy + offsetY, 1f, 0f), Easing.LINEAR)
+            // anchorV = −0.5 — макушка (верх рамки лица, для текста), 0 — центр лица (для слоёв-стикеров).
+            val (fx, fy) = toFrame(p.cx, p.cy + p.size * anchorV, videoAspect, clipTransformAt(out))
+            Keyframe(rel, base.copy(x = fx, y = fy + offsetY), Easing.LINEAR)
         }
     }
 }

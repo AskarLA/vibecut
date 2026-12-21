@@ -76,10 +76,14 @@ object Highlights {
     private const val MAX_HOLE_MS = 4_000L  // дыра между предложениями внутри окна
     private const val THUMB_SIDE = 64
     private const val THUMB_STEP_MS = 500L
-    private const val ACCENT_ZOOM = 0.05f
-    private const val JUMP_ZOOM = 1.22f
-    private const val ACCENT_UP_MS = 250L
-    private const val ACCENT_DOWN_MS = 350L
+    // Наезды мягче и реже, как в шортсах CapCut: частые рывки по 5 % и крупный план ×1,22 поверх кадрирования
+    // 16:9 → 9:16 (уже ×1,8) выглядели дёргано и вытаскивали пиксели исходника.
+    private const val ACCENT_ZOOM = 0.04f
+    private const val JUMP_ZOOM = 1.12f
+    private const val ACCENT_UP_MS = 450L
+    private const val ACCENT_DOWN_MS = 1_200L
+    private const val ACCENT_GAP_MS = 4_000L
+    private const val JUMP_GAP_MS = 5_000L
 
     private val STRONG_STEMS = listOf(
         "невероятн", "никогда", "самое", "самый", "самая", "правда", "секрет", "смешн", "ужас", "шок",
@@ -107,11 +111,12 @@ object Highlights {
         lang: Subtitles.Lang = Subtitles.Lang.RU,
         /** «Умный выбор»: маленькая нейросеть на телефоне переоценивает кандидатов (если она скачана). */
         smart: Boolean = false,
-        /** Облачный ИИ (Gemini): оценивает кандидатов и даёт им названия. Не вышло — дальше нейросеть на телефоне или правила. */
-        cloud: Boolean = false,
         onProgress: (Float, String) -> Unit,
     ): List<Highlight> = withContext(Dispatchers.IO) {
-        val clip = Clip.load(context, uri) ?: error("Не удалось открыть видео")
+        onProgress(0f, "Готовлю видео…")
+        val clip = Clip.load(context, uri) { onProgress(0.3f * it, "Готовлю видео…") } ?: error("Не удалось открыть видео")
+        // Дальше — файл клипа: у фрагментированного MP4 это пересобранная копия (см. Remux).
+        @Suppress("NAME_SHADOWING") val uri = clip.uri
         val dur = clip.sourceMs
         onProgress(0f, "Слушаю звук…")
         val env = decodeEnvelope(context, uri, 0L, Long.MAX_VALUE) { onProgress(0.3f * it, "Слушаю звук…") }
@@ -158,29 +163,8 @@ object Highlights {
             emptyList() // без модели — ранжируем по энергии и паузам
         }
         onProgress(0.92f, "Ищу лучшие куски…")
-        val cloudRes = if (cloud && lines.isNotEmpty() && CloudAi.hasKey) {
-            val cands = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count * 3, query)
-            onProgress(0.93f, "Облачный ИИ читает расшифровку…")
-            try {
-                val texts = cands.map { h -> lines.filter { it.endMs > h.startMs && it.startMs < h.endMs }.joinToString(" ") { it.text } }
-                val english = com.vibecut.app.ui.I18n.lang == com.vibecut.app.ui.I18n.Lang.EN
-                val rates = CloudAi.rateMoments(texts, query, english)
-                // Название от облака заменяет первую фразу: оно и станет именем проекта.
-                val named = cands.mapIndexed { i, h -> rates[i]?.title?.takeIf { it.isNotBlank() }?.let { h.copy(title = it) } ?: h }
-                rerank(named, rates.map { it?.score }, count).map { h ->
-                    h.copy(reasons = h.reasons.map { r -> if (r.startsWith("Нейросеть: ")) "Облачный ИИ: " + r.removePrefix("Нейросеть: ") else r })
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Нет сети или лимит — не обрываем поиск: дальше нейросеть на телефоне или правила.
-                com.vibecut.app.util.Diagnostics.log("ИИ-нарезка", "облачный ИИ: ${e.message}", e)
-                null
-            }
-        } else null
-        val useLlm = cloudRes == null && smart && lines.isNotEmpty() && LocalLlm.isReady(context)
-        val res = if (cloudRes != null) cloudRes
-        else if (!useLlm) rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count, query)
+        val useLlm = smart && lines.isNotEmpty() && LocalLlm.isReady(context)
+        val res = if (!useLlm) rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count, query)
         else {
             // Кандидатов втрое больше; нейросеть оценивает каждого по его расшифровке.
             val cands = rankPodcast(rms, ENV_STEP_MS, lines, targetLenMs, count * 3, query)
@@ -565,6 +549,8 @@ object Highlights {
         context: Context, uri: Uri, h: Highlight, mode: HighlightMode, store: ProjectStore, zoom: Boolean = false,
     ): Project = withContext(Dispatchers.IO) {
         val src = Clip.load(context, uri) ?: error("Не удалось открыть видео")
+        // Тот же файл, что видел analyze (для фрагментированного MP4 — пересобранная копия): ключи расшифровок совпадут.
+        @Suppress("NAME_SHADOWING") val uri = src.uri
         val aspect = videoAspect(context, uri)
         val fill = fillScale(aspect)
         val keeps = h.keepRanges
@@ -664,7 +650,7 @@ object Highlights {
         }
     }
 
-    /** Моменты акцентов (исходное время): сильные слова и пики громкости, не чаще раза в 1,5 с. */
+    /** Моменты акцентов (исходное время): сильные слова и пики громкости, не чаще раза в 4 с. */
     private suspend fun accentTimes(context: Context, uri: Uri, h: Highlight, lines: List<SubLine>): List<Long> {
         val times = ArrayList<Long>()
         for (l in lines) for (w in wordTimes(l)) {
@@ -681,12 +667,12 @@ object Highlights {
             }
         }
         val res = ArrayList<Long>()
-        for (t in times.sorted()) if (res.isEmpty() || t - res.last() >= 1500) res.add(t)
+        for (t in times.sorted()) if (res.isEmpty() || t - res.last() >= ACCENT_GAP_MS) res.add(t)
         return res
     }
 
     /**
-     * Наезды для клипа в редакторе: пики громкости его собственного звука (не чаще раза в 1,5 с)
+     * Наезды для клипа в редакторе: пики громкости его собственного звука (не чаще раза в 4 с)
      * поверх текущих ключей клипа. Время пиков переводится из времени исходника во время клипа — с учётом кривой скорости.
      * Пустой список акцентов — null (наезжать не на что).
      */
@@ -699,7 +685,7 @@ object Highlights {
             val v = env.rms[i]
             if (v > thr && v >= env.rms[i - 1] && v > env.rms[i + 1]) {
                 val t = clip.outOffsetAt(i * env.stepMs)
-                if (t in 0 until clip.lengthMs && (peaks.isEmpty() || t - peaks.last() >= 1500)) peaks.add(t)
+                if (t in 0 until clip.lengthMs && (peaks.isEmpty() || t - peaks.last() >= ACCENT_GAP_MS)) peaks.add(t)
             }
         }
         if (peaks.isEmpty()) return null
@@ -707,7 +693,7 @@ object Highlights {
     }
 
     /**
-     * Добавляет к ключам кадрирования наезд +8 % (вверх 250 мс, назад 350 мс) на каждом акценте.
+     * Добавляет к ключам кадрирования мягкий наезд +4 % (вверх 450 мс, назад 1,2 с) на каждом акценте.
      * Ключи пересэмплируются в точках исходных ключей и акцентов, интерполяция линейная.
      */
     fun withAccents(base: List<Keyframe>, fill: Float, lengthMs: Long, accentsMs: List<Long>): List<Keyframe> {
@@ -720,10 +706,12 @@ object Highlights {
             var m = 0f
             for (a in accentsMs) {
                 val d = t - a
+                // Плавно (smoothstep): быстро наехать, медленно отъехать — без «рывка» на линейных отрезках.
+                fun smooth(x: Float) = x * x * (3f - 2f * x)
                 val p = when {
                     d < 0 -> 0f
-                    d <= ACCENT_UP_MS -> d.toFloat() / ACCENT_UP_MS
-                    d <= ACCENT_UP_MS + ACCENT_DOWN_MS -> 1f - (d - ACCENT_UP_MS).toFloat() / ACCENT_DOWN_MS
+                    d <= ACCENT_UP_MS -> smooth(d.toFloat() / ACCENT_UP_MS)
+                    d <= ACCENT_UP_MS + ACCENT_DOWN_MS -> 1f - smooth((d - ACCENT_UP_MS).toFloat() / ACCENT_DOWN_MS)
                     else -> 0f
                 }
                 m = max(m, p)
@@ -732,9 +720,10 @@ object Highlights {
         }
         val times = sortedSetOf(0L, lengthMs)
         base.forEach { if (it.timeMs in 0..lengthMs) times.add(it.timeMs) }
+        // Ключи каждые 75 мс на время наезда: кривая smoothstep, а не ломаная из трёх точек.
         for (a in accentsMs) {
-            times.add(a)
-            times.add((a + ACCENT_UP_MS).coerceAtMost(lengthMs))
+            var t = a
+            while (t <= a + ACCENT_UP_MS + ACCENT_DOWN_MS) { if (t in 0..lengthMs) times.add(t); t += 75 }
             times.add((a + ACCENT_UP_MS + ACCENT_DOWN_MS).coerceAtMost(lengthMs))
         }
         return times.map { t ->
@@ -887,7 +876,7 @@ object Highlights {
             if (sentenceEnd || l.startMs - prev.endMs > 500) toProject(l.startMs)?.let { cand.add(it) }
         }
         val res = ArrayList<Long>()
-        for (t in cand.sorted()) if (t >= 2500 && (res.isEmpty() || t - res.last() >= 2500)) res.add(t)
+        for (t in cand.sorted()) if (t >= 2500 && (res.isEmpty() || t - res.last() >= JUMP_GAP_MS)) res.add(t)
         return res
     }
 

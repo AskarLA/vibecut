@@ -91,8 +91,6 @@ fun HighlightsScreen(
     // «Умный выбор»: нейросеть на телефоне. Скачивается один раз.
     var llmReady by remember { mutableStateOf(com.vibecut.app.ai.LocalLlm.isReady(context)) }
     var smart by remember { mutableStateOf(true) }
-    // Облачный ИИ: есть ключ — включён сразу, скачивать ничего не нужно.
-    var cloud by remember { mutableStateOf(com.vibecut.app.ai.CloudAi.hasKey) }
     // Наезды на акцентах: выключены по умолчанию — камера просто держит лицо.
     var zoom by remember { mutableStateOf(false) }
     // Скачивание идёт в фоне (BgWork) и не обрывается, если уйти с экрана: экран только показывает прогресс.
@@ -134,7 +132,7 @@ fun HighlightsScreen(
         job = scope.launch {
             var done: String? = null
             try {
-                val res = Highlights.analyze(context, uri, mode, lengthSec * 1000L, count, query, lang, smart = smart && llmReady, cloud = cloud && com.vibecut.app.ai.CloudAi.hasKey) { p, text ->
+                val res = Highlights.analyze(context, uri, mode, lengthSec * 1000L, count, query, lang, smart = smart && llmReady) { p, text ->
                     progress = p; label = text
                     BgWork.progress("highlights", p)
                 }
@@ -213,7 +211,6 @@ fun HighlightsScreen(
                 error = error, onPick = onPickVideo, onFind = ::find,
                 query = query, onQuery = { query = it }, lang = lang, onLang = { lang = it },
                 llm = {
-                    if (com.vibecut.app.ai.CloudAi.hasKey) HlCloud(on = cloud, onToggle = { cloud = it })
                     HlSmart(
                         ready = llmReady, on = smart, progress = dl.progress, error = dl.error,
                         onToggle = { smart = it },
@@ -402,29 +399,6 @@ private fun HlSmart(
             )
         }
         error?.let { Text(it, color = VC.Fx, fontSize = 12.sp) }
-    }
-}
-
-/** Облачный ИИ: сильнее нейросети на телефоне, но нужен интернет. Нет сети — поиск идёт без него. */
-@Composable
-private fun HlCloud(on: Boolean, onToggle: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(VC.Card)
-            .border(1.dp, if (on) VC.Lime else VC.Line, RoundedCornerShape(14.dp))
-            .clickable { onToggle(!on) }.padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Облачный ИИ", color = VC.Fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Читает расшифровку, выбирает самые сильные куски и придумывает названия. Нужен интернет; отправляется только текст речи, не видео.",
-                color = VC.Mute, fontSize = 12.sp, lineHeight = 15.sp,
-            )
-        }
-        androidx.compose.material3.Switch(
-            checked = on, onCheckedChange = onToggle,
-            colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = VC.Ink, checkedTrackColor = VC.Lime),
-        )
     }
 }
 

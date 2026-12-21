@@ -35,6 +35,7 @@ fun LayerPanel(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onDone: () -> Unit,
+    onFollowFace: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth().background(VC.Panel).padding(horizontal = 16.dp, vertical = 10.dp)) {
         VcPanelHeader("Слой", onDone)
@@ -53,6 +54,9 @@ fun LayerPanel(
                 onChange(layer.copy(transform = Transform.IDENTITY, keyframes = emptyList()))
             }
         }
+        Spacer8()
+        // Трекер: слой прилипает к лицу человека в видео под ним и едет вместе с ним.
+        LpButton("◉ Слой едет за лицом", Modifier.fillMaxWidth(), accent = true, onClick = onFollowFace)
         Spacer8()
         LpButton("Картинка в картинке", Modifier.fillMaxWidth()) {
             onChange(layer.copy(transform = Transform(x = 0.22f, y = -0.25f, scale = 0.45f)))

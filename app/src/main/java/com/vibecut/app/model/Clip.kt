@@ -96,17 +96,27 @@ data class Clip(
         fun nextId(): Long = counter.getAndIncrement()
 
         /** Читает длительность файла. Вызывать не на главном потоке. */
-        fun load(context: Context, uri: Uri): Clip? {
+        /**
+         * Клип из файла. Фрагментированный MP4 (загрузчики с YouTube) сначала пересобирается в обычный
+         * (Remux) — иначе ни длительности, ни перемотки, ни экспорта куска из середины.
+         */
+        fun load(context: Context, uri: Uri, onPrepare: (Float) -> Unit = {}): Clip? {
+            val src = com.vibecut.app.util.Remux.seekableUri(context, uri, onPrepare)
             val r = MediaMetadataRetriever()
-            return try {
-                r.setDataSource(context, uri)
-                val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return null
-                if (ms <= 0) null else Clip(uri = uri, sourceMs = ms)
+            val ms = try {
+                r.setDataSource(context, src)
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
             } catch (e: Exception) {
+                com.vibecut.app.util.Diagnostics.log("Клип", "Видео не открылось", e)
                 null
             } finally {
-                r.release()
+                runCatching { r.release() }
             }
+            if (ms == null || ms <= 0) {
+                com.vibecut.app.util.Diagnostics.log("Клип", "Не удалось узнать длительность видео")
+                return null
+            }
+            return Clip(uri = src, sourceMs = ms)
         }
     }
 }

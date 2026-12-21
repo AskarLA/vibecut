@@ -57,6 +57,7 @@ fun DiagnosticsScreen(firstClipUri: Uri?, onBack: () -> Unit) {
     var tests by remember { mutableStateOf<DiagRows>(emptyList()) }
     var progress by remember { mutableStateOf<String?>(null) }
     var errors by remember { mutableStateOf(Diagnostics.entries) }
+    var crash by remember { mutableStateOf(com.vibecut.app.util.CrashLog.report(context)) }
     var copied by remember { mutableStateOf(false) }
 
     BackHandler(onBack = onBack)
@@ -117,6 +118,14 @@ fun DiagnosticsScreen(firstClipUri: Uri?, onBack: () -> Unit) {
             tests.forEach { (k, v) -> DiagLine(k, v, status = true) }
         }
 
+        DiagGroup("Последний вылет", badge = if (crash.isNotEmpty()) "есть" else null) {
+            if (crash.isEmpty()) Text("Вылетов не было", color = VC.Mute, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            else {
+                Text(crash.take(3_000), color = DiagRed, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                DiagButton("Очистить") { com.vibecut.app.util.CrashLog.clear(context); crash = com.vibecut.app.util.CrashLog.report(context) }
+            }
+        }
+
         DiagGroup("Последние ошибки") {
             if (errors.isEmpty()) Text("Ошибок нет — всё в порядке", color = VC.Mute, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
             errors.asReversed().forEach { Text(it, color = DiagRed, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
@@ -124,7 +133,7 @@ fun DiagnosticsScreen(firstClipUri: Uri?, onBack: () -> Unit) {
         }
 
         DiagButton(if (copied) "Скопировано" else "Скопировать всё", primary = true) {
-            val text = buildReport(device, video, tests, Diagnostics.entries)
+            val text = buildReport(device, video, tests, Diagnostics.entries, crash)
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("VibeCut diagnostics", text))
             copied = true
@@ -133,7 +142,7 @@ fun DiagnosticsScreen(firstClipUri: Uri?, onBack: () -> Unit) {
     }
 }
 
-private fun buildReport(device: DiagRows?, video: DiagRows?, tests: DiagRows, errors: List<String>): String = buildString {
+private fun buildReport(device: DiagRows?, video: DiagRows?, tests: DiagRows, errors: List<String>, crash: String = ""): String = buildString {
     fun section(title: String, rows: DiagRows?) {
         appendLine("== $title ==")
         rows?.forEach { (k, v) -> appendLine("$k: $v") } ?: appendLine("(нет данных)")
@@ -142,6 +151,9 @@ private fun buildReport(device: DiagRows?, video: DiagRows?, tests: DiagRows, er
     section("Телефон", device)
     section("Видео проекта", video)
     section("Проверка эффектов", tests.ifEmpty { null })
+    appendLine("== Последний вылет ==")
+    appendLine(crash.ifEmpty { "(не было)" })
+    appendLine()
     appendLine("== Последние ошибки ==")
     if (errors.isEmpty()) appendLine("(пусто)") else errors.forEach { appendLine(it) }
 }

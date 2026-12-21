@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Причина вылета сохраняется до перезапуска — её видно в «Диагностике» без USB.
+        com.vibecut.app.util.CrashLog.install(this)
         // Язык и тема из профиля — до первого кадра; значки статус-бара под цвет темы.
         com.vibecut.app.ui.I18n.init(this)
         val clear = android.graphics.Color.TRANSPARENT
